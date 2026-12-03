@@ -4,10 +4,6 @@
     {
       "source": "/api/(.*)",
       "destination": "/api/index.ts"
-    },
-    {
-      "source": "/chamados/(.*)",
-      "destination": "/index.html"
     }
   ]
 }

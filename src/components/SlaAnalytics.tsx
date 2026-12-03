@@ -1,56 +1,27 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Ticket } from "../types";
 import { AlertCircle, Clock, CheckCircle2, TrendingUp, HelpCircle, Activity, Download, Calendar, User, Users, X, FileText, Layers, ChevronDown, ChevronUp } from "lucide-react";
 import { jsPDF } from "jspdf";
 import WindowsDatePicker from "./WindowsDatePicker";
-import { computeSlaMetrics } from "../lib/sla/metrics";
-import { computeTicketSla, formatBusinessMinutes } from "../lib/sla/ticketSla";
-import { DEFAULT_CALENDAR } from "../lib/sla/config";
-import { isTicketOverdue as engineIsOverdue } from "../lib/sla/compat";
-import { useNow } from "../hooks/useNow";
-import { canonicalDepartment, departmentKey } from "../lib/departments";
-import { evaluateTickets } from "../lib/sla/dashboardData";
-import SlaHeader, { PERIOD_OPTIONS } from "./sla-dashboard/SlaHeader";
-import SlaDashboard from "./sla-dashboard/SlaDashboard";
 
-/** Percentual de SLA: sem chamados avaliáveis NÃO é 100% — é "Sem dados". */
-const pctLabel = (p: number | null) => (p === null ? "Sem dados" : `${p}%`);
-
-/** Tempo médio de resolução em MINUTOS ÚTEIS (só chamados com data de resolução confiável). */
-function averageBusinessResolution(tickets: Ticket[]): { label: string; count: number } {
-  const now = Date.now();
-  let sum = 0;
-  let count = 0;
-  for (const t of tickets) {
-    if (t.status !== "Resolvido" && t.status !== "Fechado") continue;
-    const sla = computeTicketSla(t, now);
-    if (sla.applicable && sla.resolution.resolvedAt !== null) {
-      sum += sla.resolution.consumedMin;
-      count++;
-    }
+const isTicketOverdue = (t: Ticket) => {
+  if (t.status === "Resolvido" || t.status === "Fechado") return false;
+  if (t.projectDeadline) {
+    const deadlineDate = new Date(t.projectDeadline);
+    deadlineDate.setHours(23, 59, 59, 999);
+    return deadlineDate.getTime() < Date.now();
   }
-  return { label: count > 0 ? formatBusinessMinutes(sum / count) : "Sem dados", count };
-}
-
-// Atraso decidido pelo motor único de SLA (horas úteis) — não mais pelo slaLimit em horas corridas.
-const isTicketOverdue = (t: Ticket) => engineIsOverdue(t, Date.now());
+  return new Date(t.slaLimit).getTime() < Date.now();
+};
 
 interface SlaAnalyticsProps {
   tickets: Ticket[];
   users?: any[];
   onViewUserProfile?: (user: any) => void;
   onSelectTicket?: (ticketId: string) => void;
-  /** Carregamento inicial dos chamados (sem dados ainda). */
-  loading?: boolean;
-  /** A última tentativa de buscar os chamados falhou. */
-  error?: boolean;
-  /** Atualização em andamento (botão "Atualizar"). */
-  refreshing?: boolean;
-  /** Busca os chamados novamente. */
-  onRefresh?: () => void;
 }
 
-export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, onSelectTicket, loading = false, error = false, refreshing = false, onRefresh }: SlaAnalyticsProps) {
+export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, onSelectTicket }: SlaAnalyticsProps) {
   const [period, setPeriod] = useState<string>("all");
   const [selectedTech, setSelectedTech] = useState<string>("all");
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
@@ -58,6 +29,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
   const [startDate, setStartDate] = useState<string>("");
   const [endDate, setEndDate] = useState<string>("");
   const [selectedSectorForMembers, setSelectedSectorForMembers] = useState<string | null>(null);
+  const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
   const [statusCategoryFilter, setStatusCategoryFilter] = useState<string | null>(null);
   const [selectedCategoryForDetails, setSelectedCategoryForDetails] = useState<string | null>(null);
   const [categorySearchQuery, setCategorySearchQuery] = useState<string>("");
@@ -93,8 +65,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
   ).sort();
 
   // Filter tickets by selected period and technician
-  const nowMs = useNow(60_000);
-  const filteredTickets = useMemo(() => tickets.filter(t => {
+  const filteredTickets = tickets.filter(t => {
     // 1. Period filter
     if (period !== "all") {
       if (!t.createdAt) return false;
@@ -129,21 +100,33 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
     }
 
     return true;
-  }), [tickets, period, selectedTech, startDate, endDate, nowMs]);
+  });
 
-  // Tempo médio de resolução em horas úteis (não usa updatedAt, que muda a cada edição)
-  const avgResolution = useMemo(() => averageBusinessResolution(filteredTickets), [filteredTickets, nowMs]);
-  const averageResolutionTimeStr = avgResolution.label;
-  const resolvedWithTime = { length: avgResolution.count };
+  // Filter tickets that are resolved or closed and have valid createdAt & updatedAt
+  const resolvedWithTime = filteredTickets.filter(t => 
+    (t.status === "Resolvido" || t.status === "Fechado") && t.createdAt && t.updatedAt
+  );
 
-  // Indicadores de SLA (primeira resposta e resolução, separados) — mesmo motor do servidor
-  // O motor roda UMA vez por chamado e por minuto; todas as agregações do dashboard reutilizam este resultado.
-  const slaItems = useMemo(() => evaluateTickets(filteredTickets, nowMs), [filteredTickets, nowMs]);
-  const slaMetrics = useMemo(() => computeSlaMetrics(filteredTickets, nowMs), [filteredTickets, nowMs]);
-  const periodLabel = period === "custom"
-    ? `${startDate ? startDate.split("-").reverse().join("/") : "…"} a ${endDate ? endDate.split("-").reverse().join("/") : "…"}`
-    : (PERIOD_OPTIONS.find((o) => o.id === period)?.label ?? "").toLowerCase();
-  const clearFilters = () => { setPeriod("all"); setSelectedTech("all"); setStartDate(""); setEndDate(""); };
+  let averageResolutionTimeStr = "N/A";
+  if (resolvedWithTime.length > 0) {
+    const totalMs = resolvedWithTime.reduce((sum, t) => {
+      const duration = new Date(t.updatedAt).getTime() - new Date(t.createdAt).getTime();
+      return sum + (duration > 0 ? duration : 0);
+    }, 0);
+    const avgMs = totalMs / resolvedWithTime.length;
+    
+    // Format average resolution time elegantly
+    const avgMinutes = avgMs / (1000 * 60);
+    if (avgMinutes < 1) {
+      averageResolutionTimeStr = `${Math.round(avgMs / 1000)}s`;
+    } else if (avgMinutes < 60) {
+      averageResolutionTimeStr = `${Math.round(avgMinutes)} min`;
+    } else {
+      const hours = Math.floor(avgMinutes / 60);
+      const mins = Math.round(avgMinutes % 60);
+      averageResolutionTimeStr = mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+    }
+  }
 
   // Compute analytics from filtered tickets
   const total = filteredTickets.length;
@@ -229,7 +212,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
   // Group by sector (requesterDepartment)
   const sectorCounts: Record<string, number> = {};
   filteredTickets.forEach(t => {
-    const dept = canonicalDepartment(t.requesterDepartment);
+    const dept = t.requesterDepartment ? t.requesterDepartment.trim() : "";
     if (dept) {
       sectorCounts[dept] = (sectorCounts[dept] || 0) + 1;
     }
@@ -250,7 +233,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
   const userStats: Record<string, { count: number; department: string }> = {};
   filteredTickets.forEach(t => {
     const name = t.requesterName ? t.requesterName.trim() : "";
-    const dept = canonicalDepartment(t.requesterDepartment) || "Geral";
+    const dept = t.requesterDepartment ? t.requesterDepartment.trim() : "Geral";
     if (name) {
       if (!userStats[name]) {
         userStats[name] = { count: 0, department: dept };
@@ -283,7 +266,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
   };
 
   // SLA compliance rate (Resolved tickets within deadline)
-  const slaCompliancePercent = slaMetrics.resolution.pct; // null = sem dados (nunca 100% por padrão)
+  const slaCompliancePercent = total > 0 ? Math.round(((total - overdueCount) / total) * 100) : 100;
 
   // Export to PDF function
   const exportToPdf = () => {
@@ -340,8 +323,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
     
     const kpis = [
       ["Metrica", "Valor", "Meta / Descricao"],
-      ["SLA de Resolucao (horas uteis)", pctLabel(slaCompliancePercent), `${slaMetrics.resolution.met} de ${slaMetrics.resolution.evaluated} resolvidos no prazo`],
-      ["SLA de Primeira Resposta (horas uteis)", pctLabel(slaMetrics.firstResponse.pct), `${slaMetrics.firstResponse.met} de ${slaMetrics.firstResponse.evaluated} avaliados`],
+      ["Taxa de Cumprimento de SLA", `${slaCompliancePercent}%`, "Meta Corporativa: 92%"],
       ["Tempo Medio de Atendimento (TMA)", `${averageResolutionTimeStr}`, `Baseado em ${resolvedWithTime.length} chamado(s)`],
       ["Total de Chamados no Periodo", `${total}`, "-"],
       ["Chamados Criticos Ativos (Alta/Urgente)", `${criticalCount}`, "Fila Ativa de Suporte"],
@@ -581,11 +563,31 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
       const totalAssigned = techTickets.length;
       const totalResolved = techTickets.filter(t => t.status === "Resolvido" || t.status === "Fechado").length;
       const overdue = techTickets.filter(t => isTicketOverdue(t)).length;
-      const slaCompliance = computeSlaMetrics(techTickets, Date.now()).resolution.pct;
+      const slaCompliance = totalAssigned > 0 ? Math.round(((totalAssigned - overdue) / totalAssigned) * 100) : 100;
 
       // TMA calculation
-      const tmaInfo = averageBusinessResolution(techTickets);
-      const tmaStr = tmaInfo.label;
+      const resolvedWithTime = techTickets.filter(t => 
+        (t.status === "Resolvido" || t.status === "Fechado") && t.createdAt && t.updatedAt
+      );
+
+      let tmaStr = "N/A";
+      if (resolvedWithTime.length > 0) {
+        const totalMs = resolvedWithTime.reduce((sum, t) => {
+          const duration = new Date(t.updatedAt).getTime() - new Date(t.createdAt).getTime();
+          return sum + (duration > 0 ? duration : 0);
+        }, 0);
+        const avgMs = totalMs / resolvedWithTime.length;
+        const avgMinutes = avgMs / (1000 * 60);
+        if (avgMinutes < 1) {
+          tmaStr = `${Math.round(avgMs / 1000)}s`;
+        } else if (avgMinutes < 60) {
+          tmaStr = `${Math.round(avgMinutes)} min`;
+        } else {
+          const hours = Math.floor(avgMinutes / 60);
+          const mins = Math.round(avgMinutes % 60);
+          tmaStr = mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+        }
+      }
 
       // Categories breakdown
       const cats: Record<string, number> = { Hardware: 0, Software: 0, Redes: 0, Acesso: 0, Sistemas: 0, Outros: 0 };
@@ -612,7 +614,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
       doc.text(summary.name, 18, yPos);
       doc.text(`${summary.totalAssigned}`, 75, yPos);
       doc.text(`${summary.totalResolved}`, 100, yPos);
-      doc.text(pctLabel(summary.slaCompliance), 125, yPos);
+      doc.text(`${summary.slaCompliance}%`, 125, yPos);
       doc.text(summary.tmaStr, 150, yPos);
       yPos += 7;
 
@@ -660,7 +662,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
       doc.text(`Total de chamados concluidos: ${summary.totalResolved}`, 20, yPos + 15);
       
       doc.setFont("helvetica", "bold");
-      doc.text(`Eficiencia / SLA Individual: ${pctLabel(summary.slaCompliance)}`, 20, yPos + 22);
+      doc.text(`Eficiencia / SLA Individual: ${summary.slaCompliance}%`, 20, yPos + 22);
       doc.text(`Tempo Medio de Atendimento (TMA): ${summary.tmaStr}`, 20, yPos + 29);
       doc.setFont("helvetica", "normal");
 
@@ -753,10 +755,30 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
     const resolvedTickets = techTickets.filter(t => t.status === "Resolvido" || t.status === "Fechado");
     const totalResolved = resolvedTickets.length;
     const overdue = techTickets.filter(t => isTicketOverdue(t)).length;
-    const slaCompliance = computeSlaMetrics(techTickets, Date.now()).resolution.pct;
+    const slaCompliance = totalAssigned > 0 ? Math.round(((totalAssigned - overdue) / totalAssigned) * 100) : 100;
 
-    const tmaInfo = averageBusinessResolution(techTickets);
-    const tmaStr = tmaInfo.label;
+    const resolvedWithTime = techTickets.filter(t => 
+      (t.status === "Resolvido" || t.status === "Fechado") && t.createdAt && t.updatedAt
+    );
+
+    let tmaStr = "N/A";
+    if (resolvedWithTime.length > 0) {
+      const totalMs = resolvedWithTime.reduce((sum, t) => {
+        const duration = new Date(t.updatedAt).getTime() - new Date(t.createdAt).getTime();
+        return sum + (duration > 0 ? duration : 0);
+      }, 0);
+      const avgMs = totalMs / resolvedWithTime.length;
+      const avgMinutes = avgMs / (1000 * 60);
+      if (avgMinutes < 1) {
+        tmaStr = `${Math.round(avgMs / 1000)}s`;
+      } else if (avgMinutes < 60) {
+        tmaStr = `${Math.round(avgMinutes)} min`;
+      } else {
+        const hours = Math.floor(avgMinutes / 60);
+        const mins = Math.round(avgMinutes % 60);
+        tmaStr = mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+      }
+    }
 
     // Categories breakdown
     const cats: Record<string, number> = { Hardware: 0, Software: 0, Redes: 0, Acesso: 0, Sistemas: 0, Outros: 0 };
@@ -788,7 +810,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
     doc.text(`Total de chamados resolvidos no periodo: ${totalResolved}`, 22, yPos + 22);
     
     doc.setFont("helvetica", "bold");
-    doc.text(`Indice de SLA Individual: ${pctLabel(slaCompliance)}`, 22, yPos + 30);
+    doc.text(`Indice de SLA Individual: ${slaCompliance}%`, 22, yPos + 30);
     doc.text(`Tempo Medio de Atendimento (TMA): ${tmaStr}`, 22, yPos + 36);
     doc.setFont("helvetica", "normal");
 
@@ -868,71 +890,242 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
   };
 
 
-  const hasTickets = tickets.length > 0;
-  const state: "loading" | "error" | "empty" | "no-match" | "ready" =
-    !hasTickets && loading ? "loading" : !hasTickets && error ? "error" : !hasTickets ? "empty" : filteredTickets.length === 0 ? "no-match" : "ready";
-
   return (
-    <div className="mb-8 space-y-5 sm:space-y-6" data-testid="sla-analytics">
-      <SlaHeader
-        period={period} onPeriod={setPeriod}
-        startDate={startDate} endDate={endDate} onStartDate={setStartDate} onEndDate={setEndDate}
-        tech={selectedTech} onTech={setSelectedTech} technicians={technicians}
-        onRefresh={onRefresh} refreshing={refreshing}
-        onExportGeneral={exportToPdf}
-        onExportByTech={() => { setSelectedTechForExport(selectedTech); setIsExportModalOpen(true); }}
-      />
+    <div className="bg-app rounded-2xl border border-default shadow-xl transition-all duration-300 mb-8 p-6">
+      
+      {/* Dynamic Header with Indicators & Tag */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+        <div 
+          className="flex items-center space-x-2 cursor-pointer select-none group"
+          onClick={() => setIsCollapsed(!isCollapsed)}
+        >
+          <Activity className="h-5 w-5 text-emerald-400" />
+          <h2 className="font-display text-lg font-bold text-primary tracking-tight flex items-center gap-2 group-hover:text-emerald-400 transition-colors">
+            Indicadores Operacionais <span className="text-emerald-400 font-mono text-xs">[SLA & Métricas]</span>
+            {isCollapsed ? (
+              <ChevronDown className="h-4 w-4 text-secondary" />
+            ) : (
+              <ChevronUp className="h-4 w-4 text-secondary" />
+            )}
+          </h2>
+        </div>
+        <div className="flex items-center gap-3 self-start sm:self-auto">
+          <button
+            onClick={() => setIsCollapsed(!isCollapsed)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-surface border border-default text-secondary hover:text-primary hover:bg-surface-2 transition cursor-pointer"
+            title={isCollapsed ? "Expandir Painel" : "Recolher Painel"}
+          >
+            {isCollapsed ? <ChevronDown className="h-4 w-4 text-emerald-400" /> : <ChevronUp className="h-4 w-4 text-emerald-400" />}
+            <span className="hidden sm:inline">{isCollapsed ? "Expandir" : "Recolher"}</span>
+          </button>
+        </div>
+      </div>
 
-      {error && hasTickets && (
-        <div role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-900 dark:text-amber-200">
-          Não foi possível atualizar os chamados agora. Os indicadores abaixo usam os últimos dados carregados e podem estar desatualizados.
-        </div>
-      )}
+      {!isCollapsed && (
+        <div className="space-y-6 animate-in fade-in slide-in-from-top-2 duration-300">
 
-      {state === "loading" && (
-        <div aria-busy="true" aria-label="Carregando indicadores" className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">{[0, 1, 2, 3].map((i) => <div key={i} className="h-36 rounded-xl border border-default bg-surface motion-safe:animate-pulse" />)}</div>
-          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">{[0, 1, 2, 3, 4, 5].map((i) => <div key={i} className="h-[104px] rounded-xl border border-default bg-surface motion-safe:animate-pulse" />)}</div>
-          <div className="h-72 rounded-xl border border-default bg-surface motion-safe:animate-pulse" />
-        </div>
-      )}
-      {state === "error" && (
-        <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/[0.06] p-8 text-center">
-          <p className="text-base font-semibold text-primary">Não foi possível carregar os chamados</p>
-          <p className="text-sm text-secondary mt-1">Os indicadores não foram calculados — isso não significa zero chamados.</p>
-          {onRefresh && <button type="button" onClick={onRefresh} className="mt-4 h-10 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold cursor-pointer">Tentar novamente</button>}
-        </div>
-      )}
-      {state === "empty" && (
-        <div className="rounded-xl border border-dashed border-default bg-surface p-10 text-center">
-          <p className="text-base font-semibold text-primary">Ainda não há chamados registrados</p>
-          <p className="text-sm text-secondary mt-1">Os indicadores aparecem assim que houver chamados.</p>
-        </div>
-      )}
-      {state === "no-match" && (
-        <div className="rounded-xl border border-dashed border-default bg-surface p-10 text-center">
-          <p className="text-base font-semibold text-primary">Nenhum chamado para os filtros selecionados</p>
-          <p className="text-sm text-secondary mt-1">Ajuste o período ou o técnico para ver os indicadores.</p>
-          <button type="button" onClick={clearFilters} className="mt-4 h-10 px-4 rounded-lg border border-default bg-surface hover:bg-surface-2 text-sm font-medium text-primary cursor-pointer">Limpar filtros</button>
-        </div>
-      )}
-      {state === "ready" && <SlaDashboard items={slaItems} metrics={slaMetrics} periodLabel={periodLabel} />}
+      {/* Control Panel: Period Filter, Technician Filter and Export Button */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 mb-6 p-4 bg-surface/60 border border-default rounded-xl">
+        <div className="flex flex-col md:flex-row md:items-center gap-6">
+          <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              <label className="text-xs font-bold text-secondary uppercase tracking-wider flex items-center gap-1.5 shrink-0">
+                <Calendar className="h-4 w-4 text-emerald-400" />
+                Período:
+              </label>
+              <div className="flex flex-wrap bg-app border border-default p-1 rounded-xl shadow-sm">
+                {[
+                  { id: "7d", label: "Últimos 7 dias" },
+                  { id: "30d", label: "Últimos 30 dias" },
+                  { id: "90d", label: "Últimos 90 dias" },
+                  { id: "all", label: "Todo o período" },
+                  { id: "custom", label: "Personalizado" }
+                ].map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => setPeriod(p.id)}
+                    className={`px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all duration-200 cursor-pointer ${
+                      period === p.id 
+                        ? "bg-emerald-600 text-white font-extrabold shadow-sm" 
+                        : "text-secondary hover:text-primary"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-      {/* Volume e distribuição — painéis anteriores preservados (interações e modais inalterados) */}
-      {state === "ready" && (
-      <section aria-label="Volume e distribuição" className="rounded-xl border border-default bg-surface shadow-card p-4 sm:p-5">
-        <h2 className="text-[15px] font-semibold text-primary">Volume e distribuição</h2>
-        <p className="text-xs text-secondary mt-0.5">Chamados por categoria, setor e solicitante no período selecionado.</p>
+            {period === "custom" && (
+              <div className="flex items-center gap-2 animate-in fade-in slide-in-from-left-2 duration-200 mt-2 lg:mt-0 bg-app border border-default rounded-xl p-1.5">
+                <div className="w-[145px] sm:w-[155px]">
+                  <WindowsDatePicker
+                    value={startDate || undefined}
+                    onChange={(date) => setStartDate(date || "")}
+                    placeholder="Data Inicial"
+                    headerText="Data Inicial"
+                    align="left"
+                  />
+                </div>
+                <span className="text-[10px] text-muted font-bold uppercase shrink-0 px-1">até</span>
+                <div className="w-[145px] sm:w-[155px]">
+                  <WindowsDatePicker
+                    value={endDate || undefined}
+                    onChange={(date) => setEndDate(date || "")}
+                    placeholder="Data Final"
+                    headerText="Data Final"
+                    align="right"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <label className="text-xs font-bold text-secondary uppercase tracking-wider flex items-center gap-1.5 shrink-0">
+              <User className="h-4 w-4 text-emerald-400" />
+              Técnico Responsável:
+            </label>
+            <select
+              value={selectedTech}
+              onChange={(e) => setSelectedTech(e.target.value)}
+              className="bg-app border border-default text-xs text-secondary rounded-xl px-3 py-1.5 focus:outline-none focus:border-emerald-500 font-bold uppercase tracking-wider transition cursor-pointer"
+            >
+              <option value="all">Todos os Técnicos</option>
+              {technicians.map(tech => (
+                <option key={tech} value={tech}>{tech}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2.5 self-start xl:self-auto w-full sm:w-auto">
+          <button
+            onClick={exportToPdf}
+            className="px-4 py-2 bg-surface hover:bg-surface-2 text-secondary border border-default font-bold rounded-xl transition-all duration-200 flex items-center justify-center gap-2 text-xs cursor-pointer"
+          >
+            <Download className="h-4 w-4 text-emerald-400" />
+            Relatório Geral
+          </button>
+          <button
+            onClick={() => {
+              setSelectedTechForExport(selectedTech);
+              setIsExportModalOpen(true);
+            }}
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl transition-all duration-200 flex items-center justify-center gap-2 text-xs shadow-sm cursor-pointer"
+          >
+            <User className="h-4 w-4" />
+            Exportar por Técnico
+          </button>
+        </div>
+      </div>
+
+      {/* Unified Block of KPI cards */}
+      <div className="bg-surface border border-default/80 rounded-xl overflow-hidden mb-5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-zinc-800/80">
+        
+        {/* KPI 1: SLA Compliance */}
+        <div className="p-3.5 flex flex-col justify-between hover:bg-surface/40 transition-all">
+          <div className="flex items-center justify-between text-secondary mb-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-secondary">Cumprimento de SLA</span>
+            <Clock className="h-3.5 w-3.5 text-emerald-400" />
+          </div>
+          <div>
+            <div className="text-xl sm:text-2xl font-black font-display text-primary">{slaCompliancePercent}%</div>
+            <p className="text-[9.5px] text-muted mt-0.5 font-mono">Meta corporativa: 92%</p>
+          </div>
+          {/* Progress Micro Bar */}
+          <div className="w-full bg-app h-1 rounded-full mt-2 overflow-hidden">
+            <div 
+              className="bg-emerald-500 h-full rounded-full transition-all duration-500" 
+              style={{ width: `${slaCompliancePercent}%` }}
+            ></div>
+          </div>
+        </div>
+
+        {/* KPI 2: Critical in Queue */}
+        <div className="p-3.5 flex flex-col justify-between hover:bg-surface/40 transition-all">
+          <div className="flex items-center justify-between text-secondary mb-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-secondary">Críticos Ativos</span>
+            <AlertCircle className={`h-3.5 w-3.5 ${criticalCount > 0 ? "text-rose-500" : "text-muted"}`} />
+          </div>
+          <div>
+            <div className="text-xl sm:text-2xl font-black font-display text-primary">{criticalCount}</div>
+            <p className="text-[9.5px] text-muted mt-0.5 font-mono">Prioridade Alta/Urgente</p>
+          </div>
+          {/* Status color indicator */}
+          <div className="mt-2 text-[9.5px] flex items-center gap-1.5">
+            <span className={`h-1.5 w-1.5 rounded-full ${criticalCount > 0 ? "bg-rose-500" : "bg-emerald-500"}`}></span>
+            <span className="text-secondary font-mono">{criticalCount > 0 ? "Ação imediata" : "Fila sob controle"}</span>
+          </div>
+        </div>
+
+        {/* KPI 3: Resolved tickets */}
+        <div className="p-3.5 flex flex-col justify-between hover:bg-surface/40 transition-all">
+          <div className="flex items-center justify-between text-secondary mb-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-secondary">Resolvidos Recentes</span>
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+          </div>
+          <div>
+            <div className="text-xl sm:text-2xl font-black font-display text-primary">{resolvedCount}</div>
+            <p className="text-[9.5px] text-muted mt-0.5 font-mono">Eficiência da equipe de TI</p>
+          </div>
+          <div className="w-full bg-app h-1 rounded-full mt-2 overflow-hidden">
+            <div 
+              className="bg-emerald-500 h-full rounded-full" 
+              style={{ width: `${total > 0 ? (resolvedCount / total) * 100 : 0}%` }}
+            ></div>
+          </div>
+        </div>
+
+        {/* KPI 4: Tempo Médio de Atendimento (TMA) */}
+        <div className="p-3.5 flex flex-col justify-between hover:bg-surface/40 transition-all">
+          <div className="flex items-center justify-between text-secondary mb-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-secondary">Tempo Médio (TMA)</span>
+            <Clock className="h-3.5 w-3.5 text-emerald-400" />
+          </div>
+          <div>
+            <div className="text-xl sm:text-2xl font-black font-display text-primary">{averageResolutionTimeStr}</div>
+            <p className="text-[9.5px] text-muted mt-0.5 font-mono">Tempo médio de conclusão</p>
+          </div>
+          <div className="mt-2 text-[9.5px] flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+            <span className="text-secondary font-mono">Baseado em {resolvedWithTime.length} chamado(s)</span>
+          </div>
+        </div>
+
+        {/* KPI 5: Volume de Projetos */}
+        <div className="p-3.5 flex flex-col justify-between hover:bg-surface/40 transition-all">
+          <div className="flex items-center justify-between text-secondary mb-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-secondary">Volume de Projetos</span>
+            <Layers className="h-3.5 w-3.5 text-emerald-400" />
+          </div>
+          <div>
+            <div className="text-xl sm:text-2xl font-black font-display text-primary">{projectsCount}</div>
+            <p className="text-[9.5px] text-muted mt-0.5 font-mono">{activeProjectsCount} ativos // {resolvedProjectsCount} ok</p>
+          </div>
+          {/* Completion rate bar */}
+          <div className="w-full bg-app h-1 rounded-full mt-2 overflow-hidden">
+            <div 
+              className="bg-emerald-500 h-full rounded-full transition-all duration-500" 
+              style={{ width: `${projectsCount > 0 ? (resolvedProjectsCount / projectsCount) * 100 : 0}%` }}
+            ></div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  )}
+
       <div className="space-y-6 mt-6">
         {/* Interactive Charts: Category Distribution and Ticket States */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 font-mono">
         
         {/* Category distribution visualizer */}
-        <div className="lg:col-span-12 bg-app border border-default rounded-2xl p-5 hover:border-emerald-500/10 transition-all">
+        <div className="lg:col-span-7 bg-app border border-default rounded-2xl p-5 hover:border-emerald-500/10 transition-all">
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-xs font-bold uppercase tracking-wider text-secondary">Volume de Chamados por Categoria</h3>
-            <span className="text-[10px] text-emerald-700 dark:text-emerald-400/80 font-mono flex items-center gap-1">
-              <FileText className="w-3 h-3 text-emerald-700 dark:text-emerald-400" /> Clique no tipo para ver descrições
+            <span className="text-[10px] text-emerald-400/80 font-mono flex items-center gap-1">
+              <FileText className="w-3 h-3 text-emerald-400" /> Clique no tipo para ver descrições
             </span>
           </div>
           <div className="space-y-3.5">
@@ -970,7 +1163,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                   <div className="flex-1 bg-app border border-subtle h-7 rounded-lg overflow-hidden relative flex items-center px-2.5 transition-all group-hover/cat:border-emerald-500/40">
                     <div 
                       className={`absolute top-0 left-0 bottom-0 ${barColors[cat] || "bg-surface-3"} rounded-r-lg transition-all duration-700 opacity-85 group-hover/cat:opacity-100`}
-                      style={{ width: `${Math.max(pct, 5)}%`, minWidth: "7.5rem" }}
+                      style={{ width: `${Math.max(pct, 5)}%` }}
                     ></div>
                     <span className="relative z-10 text-[10px] font-extrabold text-black uppercase flex items-center justify-between w-full pr-1">
                       <span>{count} {unit}</span>
@@ -979,22 +1172,210 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                       </span>
                     </span>
                   </div>
-                  <div className="w-10 text-right text-emerald-700 dark:text-emerald-400 text-[10px] font-bold">{totalPct}%</div>
+                  <div className="w-10 text-right text-emerald-400 text-[10px] font-bold">{totalPct}%</div>
                 </div>
               );
             })}
           </div>
         </div>
+
+        {/* Dynamic Ticket State doughnut layout */}
+        <div className="lg:col-span-5 bg-app border border-default rounded-2xl p-5 flex flex-col justify-between hover:border-emerald-500/10 transition-all">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-secondary">Distribuição por Status</h3>
+            {statusCategoryFilter && (
+              <button 
+                onClick={() => setStatusCategoryFilter(null)}
+                className="text-[9px] bg-surface hover:bg-surface text-secondary border border-default px-2 py-1 rounded-lg uppercase font-bold transition cursor-pointer"
+              >
+                Ver Geral
+              </button>
+            )}
+          </div>
+          
+          <div className="flex flex-col justify-center py-3 flex-1 min-h-[144px]">
+            {/* Elegant SVG Custom Doughnut Chart - ALWAYS RENDERED AS CIRCLE */}
+            <div className="flex justify-center items-center py-1 animate-in fade-in zoom-in duration-200">
+              <div className="relative h-28 w-28 flex items-center justify-center">
+                <svg className="w-full h-full transform -rotate-90" viewBox="0 0 42 42">
+                  <circle cx="21" cy="21" r="15.915" fill="transparent" stroke="#121212" strokeWidth="4"></circle>
+                  
+                  {statusCategoryFilter ? (
+                    (() => {
+                      const statusCats = getCategoriesForStatus(statusCategoryFilter);
+                      const statusTotal = statusCats.reduce((sum, [_, count]) => sum + count, 0);
+                      
+                      if (statusTotal === 0) return null;
+                      
+                      let accumulatedOffset = 100;
+                      const catColors: Record<string, string> = {
+                        Hardware: "#f59e0b",
+                        Software: "#86efac",
+                        Redes: "#34d399",
+                        Acesso: "#f43f5e",
+                        Sistemas: "#10b981",
+                        Outros: "#737373",
+                        Projetos: "#10b981"
+                      };
+                      
+                      return statusCats.map(([cat, count]) => {
+                        const pct = (count / statusTotal) * 100;
+                        const offset = accumulatedOffset;
+                        accumulatedOffset -= pct;
+                        
+                        return (
+                          <circle 
+                            key={cat}
+                            cx="21" cy="21" r="15.915" fill="transparent" 
+                            stroke={catColors[cat] || "#737373"} strokeWidth="4" 
+                            strokeDasharray={`${pct} ${100 - pct}`}
+                            strokeDashoffset={offset}
+                            className="transition-all duration-500"
+                          />
+                        );
+                      });
+                    })()
+                  ) : (
+                    total > 0 ? (
+                      <>
+                        {/* Open circle segment */}
+                        <circle 
+                          cx="21" cy="21" r="15.915" fill="transparent" 
+                          stroke="#f59e0b" strokeWidth="4" 
+                          strokeDasharray={`${(openCount / total) * 100} ${100 - (openCount / total) * 100}`}
+                          strokeDashoffset="100"
+                        ></circle>
+                        {/* In progress circle segment */}
+                        <circle 
+                          cx="21" cy="21" r="15.915" fill="transparent" 
+                          stroke="#00FF55" strokeWidth="4" 
+                          strokeDasharray={`${(inProgressCount / total) * 100} ${100 - (inProgressCount / total) * 100}`}
+                          strokeDashoffset={`${100 - (openCount / total) * 100}`}
+                        ></circle>
+                        {/* Resolved circle segment */}
+                        <circle 
+                          cx="21" cy="21" r="15.915" fill="transparent" 
+                          stroke="#00802B" strokeWidth="4" 
+                          strokeDasharray={`${(resolvedCount / total) * 100} ${100 - (resolvedCount / total) * 100}`}
+                          strokeDashoffset={`${100 - (openCount / total) * 100 - (inProgressCount / total) * 100}`}
+                        ></circle>
+                      </>
+                    ) : null
+                  )}
+                </svg>
+                
+                {/* Inner Label dynamically updating based on filter */}
+                <div className="absolute flex flex-col items-center text-center">
+                  {statusCategoryFilter ? (
+                    (() => {
+                      const count = statusCategoryFilter === "Aberto" ? openCount :
+                                    statusCategoryFilter === "Em Atendimento" ? inProgressCount : resolvedCount;
+                      const label = statusCategoryFilter === "Aberto" ? "Abertos" :
+                                    statusCategoryFilter === "Em Atendimento" ? "Fila" : "Concluídos";
+                      return (
+                        <>
+                          <span className="text-xl font-black font-display text-primary">{count}</span>
+                          <span className="text-[7px] uppercase tracking-wider text-secondary font-bold max-w-[65px] leading-none mt-0.5">{label}</span>
+                        </>
+                      );
+                    })()
+                  ) : (
+                    <>
+                      <span className="text-xl font-black font-display text-primary">{total}</span>
+                      <span className="text-[8px] uppercase tracking-wider text-muted font-bold">Total</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Miniature color legend only shown when a status category filter is active */}
+          {statusCategoryFilter && (
+            <div className="flex flex-wrap justify-center gap-x-2 gap-y-1 mt-1 mb-2 px-1 text-[8px] animate-in fade-in duration-200">
+              {(() => {
+                const statusCats = getCategoriesForStatus(statusCategoryFilter);
+                const statusTotal = statusCats.reduce((sum, [_, count]) => sum + count, 0);
+                const catColors: Record<string, string> = {
+                  Hardware: "bg-amber-500",
+                  Software: "bg-emerald-300",
+                  Redes: "bg-emerald-400",
+                  Acesso: "bg-rose-500",
+                  Sistemas: "bg-emerald-500",
+                  Outros: "bg-surface-3",
+                  Projetos: "bg-emerald-400"
+                };
+                
+                if (statusTotal === 0) {
+                  return <span className="text-muted font-mono">Sem chamados</span>;
+                }
+                
+                return statusCats.map(([cat, count]) => {
+                  const pct = statusTotal > 0 ? Math.round((count / statusTotal) * 100) : 0;
+                  return (
+                    <div key={cat} className="flex items-center space-x-1 text-secondary font-mono">
+                      <span className={`h-1.5 w-1.5 rounded-full ${catColors[cat] || "bg-surface-3"}`}></span>
+                      <span className="font-semibold">{cat}</span>
+                      <span className="text-muted">({count})</span>
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+          )}
+
+          {/* Map legend labels as interactive buttons */}
+          <div className="grid grid-cols-3 gap-2.5 text-[10px] pt-3 border-t border-default mt-2">
+            <button
+              onClick={() => setStatusCategoryFilter(statusCategoryFilter === "Aberto" ? null : "Aberto")}
+              className={`flex flex-col items-center p-1.5 rounded-xl text-center cursor-pointer transition-all ${
+                statusCategoryFilter === "Aberto"
+                  ? "bg-amber-500/15 border-amber-500 scale-[1.03]"
+                  : "bg-amber-500/5 border-amber-500/10 hover:border-amber-500/30 hover:bg-amber-500/10"
+              } border`}
+              title="Clique para ver categorias deste status"
+            >
+              <span className="font-bold text-amber-400">{openCount}</span>
+              <span className="text-secondary text-[9px] font-semibold">Abertos</span>
+            </button>
+            <button
+              onClick={() => setStatusCategoryFilter(statusCategoryFilter === "Em Atendimento" ? null : "Em Atendimento")}
+              className={`flex flex-col items-center p-1.5 rounded-xl text-center cursor-pointer transition-all ${
+                statusCategoryFilter === "Em Atendimento"
+                  ? "bg-emerald-500/15 border-emerald-500 scale-[1.03]"
+                  : "bg-emerald-500/5 border-emerald-500/10 hover:border-emerald-500/30 hover:bg-emerald-500/10"
+              } border`}
+              title="Clique para ver categorias deste status"
+            >
+              <span className="font-bold text-emerald-400">{inProgressCount}</span>
+              <span className="text-secondary text-[9px] font-semibold">Em Fila</span>
+            </button>
+            <button
+              onClick={() => setStatusCategoryFilter(statusCategoryFilter === "Resolvido" ? null : "Resolvido")}
+              className={`flex flex-col items-center p-1.5 rounded-xl text-center cursor-pointer transition-all ${
+                statusCategoryFilter === "Resolvido"
+                  ? "bg-emerald-600/20 border-emerald-500 scale-[1.03]"
+                  : "bg-emerald-950/10 border-emerald-500/20 hover:border-emerald-500/40 hover:bg-emerald-500/10"
+              } border`}
+              title="Clique para ver categorias deste status"
+            >
+              <span className="font-bold text-emerald-300">{resolvedCount}</span>
+              <span className="text-secondary text-[9px] font-semibold">Concluídos</span>
+            </button>
+          </div>
+
+        </div>
+
       </div>
 
       {/* Top Sectors and Top Requesters section */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 font-mono mt-6">
         {/* Left Panel: CHAMADOS POR SETOR / DEPARTAMENTO */}
         <div className="bg-app border border-default rounded-2xl p-5 hover:border-emerald-500/10 transition-all flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-5">
               <h3 className="text-xs font-bold uppercase tracking-wider text-secondary">Chamados por Setor / Departamento</h3>
-              <span className="border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 px-2.5 py-1 rounded-lg text-[10px] font-bold font-mono">
+              <span className="border border-emerald-500/30 text-emerald-400 px-2.5 py-1 rounded-lg text-[10px] font-bold font-mono">
                 {uniqueSectorsCount} Setores
               </span>
             </div>
@@ -1018,13 +1399,13 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                     >
                       <div 
                         className="absolute top-0 left-0 bottom-0 bg-emerald-600 rounded-r-xl transition-all duration-700 opacity-90 group-hover/bar:bg-emerald-500"
-                        style={{ width: `${Math.max(barWidthPct, 5)}%`, minWidth: "7.5rem" }}
+                        style={{ width: `${Math.max(barWidthPct, 5)}%` }}
                       ></div>
                       <span className="relative z-10 text-[10px] font-extrabold text-black uppercase">
                         {sector.count} {sector.count === 1 ? "Chamado" : "Chamados"}
                       </span>
                     </div>
-                    <div className="w-10 text-right text-emerald-700 dark:text-emerald-400 text-xs font-bold font-mono">{sector.percentage}%</div>
+                    <div className="w-10 text-right text-emerald-400 text-xs font-bold font-mono">{sector.percentage}%</div>
                   </div>
                 );
               })}
@@ -1040,7 +1421,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
           <div>
             <div className="flex items-center justify-between mb-5">
               <h3 className="text-xs font-bold uppercase tracking-wider text-secondary">Chamados por Usuário (Top Solicitantes)</h3>
-              <span className="border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 px-2.5 py-1 rounded-lg text-[10px] font-bold font-mono">
+              <span className="border border-emerald-500/30 text-emerald-400 px-2.5 py-1 rounded-lg text-[10px] font-bold font-mono">
                 {uniqueUsersCount} Usuários
               </span>
             </div>
@@ -1057,7 +1438,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                   >
                     {/* User Avatar */}
                     <div className="h-9 w-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 group-hover/user:border-teal-500/35 flex items-center justify-center shrink-0 transition-colors">
-                      <span className="text-emerald-700 dark:text-emerald-400 group-hover/user:text-teal-400 text-xs font-extrabold">{getInitials(user.name)}</span>
+                      <span className="text-emerald-400 group-hover/user:text-teal-400 text-xs font-extrabold">{getInitials(user.name)}</span>
                     </div>
                     
                     {/* User Info */}
@@ -1070,7 +1451,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                     <div className="w-28 sm:w-44 bg-app border border-subtle h-8 rounded-xl overflow-hidden relative flex items-center px-3.5 shrink-0">
                       <div 
                         className="absolute top-0 left-0 bottom-0 bg-teal-600 rounded-r-xl transition-all duration-700 opacity-90"
-                        style={{ width: `${Math.max(barWidthPct, 5)}%`, minWidth: "7.5rem" }}
+                        style={{ width: `${Math.max(barWidthPct, 5)}%` }}
                       ></div>
                       <span className="relative z-10 text-[10px] font-extrabold text-black uppercase">
                         {user.count} {user.count === 1 ? "Chamado" : "Chamados"}
@@ -1078,7 +1459,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                     </div>
                     
                     {/* Percentage */}
-                    <div className="w-10 text-right text-teal-700 dark:text-teal-400 text-xs font-bold font-mono shrink-0">{user.percentage}%</div>
+                    <div className="w-10 text-right text-teal-400 text-xs font-bold font-mono shrink-0">{user.percentage}%</div>
                   </div>
                 );
               })}
@@ -1089,19 +1470,16 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
           </div>
         </div>
       </div>
-      </div>
-      </section>
-      )}
 
       {/* Sector Members Modal */}
       {selectedSectorForMembers && (() => {
-        const sectorTickets = filteredTickets.filter(t => t.requesterDepartment && departmentKey(t.requesterDepartment) === departmentKey(selectedSectorForMembers));
+        const sectorTickets = filteredTickets.filter(t => t.requesterDepartment && t.requesterDepartment.trim().toLowerCase() === selectedSectorForMembers.trim().toLowerCase());
         
         // Group these by requesterName to get the unique members of this sector and how many tickets they opened
         const memberStats: Record<string, { count: number; department: string }> = {};
         sectorTickets.forEach(t => {
           const name = t.requesterName ? t.requesterName.trim() : "";
-          const dept = canonicalDepartment(t.requesterDepartment);
+          const dept = t.requesterDepartment ? t.requesterDepartment.trim() : "";
           if (name) {
             if (!memberStats[name]) {
               memberStats[name] = { count: 0, department: dept };
@@ -1129,7 +1507,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
               <div className="p-5 border-b border-default flex items-center justify-between bg-app/50">
                 <div className="flex items-center gap-3">
                   <div className="h-9 w-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
-                    <Users className="h-5 w-5 text-emerald-700 dark:text-emerald-400" />
+                    <Users className="h-5 w-5 text-emerald-400" />
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-primary uppercase tracking-wider">Membros de {selectedSectorForMembers}</h3>
@@ -1163,7 +1541,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                     >
                       <div className="flex items-center space-x-3">
                         <div className="h-8 w-8 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
-                          <span className="text-emerald-700 dark:text-emerald-400 text-xs font-bold">{getInitials(member.name)}</span>
+                          <span className="text-emerald-400 text-xs font-bold">{getInitials(member.name)}</span>
                         </div>
                         <div>
                           <h4 className="text-xs font-bold text-primary group-hover:text-emerald-400 transition-colors">{member.name}</h4>
@@ -1175,7 +1553,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                         <span className="text-[10px] font-bold text-secondary uppercase bg-surface border border-default px-2 py-1 rounded-lg">
                           {member.count} {member.count === 1 ? "Chamado" : "Chamados"}
                         </span>
-                        <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+                        <span className="text-[10px] text-emerald-400 font-bold opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
                           Ver Perfil →
                         </span>
                       </div>
@@ -1187,6 +1565,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
           </div>
         );
       })()}
+      </div>
 
       {/* Custom Export Modal for Individualization */}
       {isExportModalOpen && (
@@ -1195,7 +1574,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
             {/* Modal Header */}
             <div className="p-5 border-b border-default bg-app/30 flex justify-between items-center">
               <div className="flex items-center gap-2">
-                <Download className="h-5 w-5 text-emerald-700 dark:text-emerald-400" />
+                <Download className="h-5 w-5 text-emerald-400" />
                 <h3 className="font-display font-bold text-sm text-primary">Exportação de SLA por Técnico</h3>
               </div>
               <button 
@@ -1211,7 +1590,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
               {/* Selector */}
               <div className="space-y-2">
                 <label className="text-[10px] font-bold text-secondary uppercase tracking-wider flex items-center gap-1.5">
-                  <User className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <User className="h-3.5 w-3.5 text-emerald-400" />
                   Selecione o Técnico:
                 </label>
                 <select
@@ -1239,7 +1618,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                       className="w-full p-4 text-left rounded-2xl bg-surface/40 hover:bg-surface border border-default hover:border-emerald-500/20 transition-all cursor-pointer flex gap-3.5 group"
                     >
                       <div className="h-9 w-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0 group-hover:bg-emerald-500 group-hover:text-black transition-all">
-                        <Layers className="h-4.5 w-4.5 text-emerald-700 dark:text-emerald-400 group-hover:text-black" />
+                        <Layers className="h-4.5 w-4.5 text-emerald-400 group-hover:text-black" />
                       </div>
                       <div className="flex-1">
                         <div className="text-xs font-bold text-primary group-hover:text-emerald-400 transition-colors">Relatório Geral Consolidado</div>
@@ -1258,7 +1637,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                       className="w-full p-4 text-left rounded-2xl bg-surface/40 hover:bg-surface border border-default hover:border-emerald-500/20 transition-all cursor-pointer flex gap-3.5 group"
                     >
                       <div className="h-9 w-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0 group-hover:bg-emerald-500 group-hover:text-black transition-all">
-                        <FileText className="h-4.5 w-4.5 text-emerald-700 dark:text-emerald-400 group-hover:text-black" />
+                        <FileText className="h-4.5 w-4.5 text-emerald-400 group-hover:text-black" />
                       </div>
                       <div className="flex-1">
                         <div className="text-xs font-bold text-primary group-hover:text-emerald-400 transition-colors">Exportar PDFs Individuais (Lote)</div>
@@ -1276,11 +1655,11 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                     className="w-full p-4 text-left rounded-2xl bg-surface/40 hover:bg-emerald-500/10 border border-default hover:border-emerald-500/30 transition-all cursor-pointer flex gap-3.5 group"
                   >
                     <div className="h-9 w-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0 group-hover:bg-emerald-500 group-hover:text-black transition-all">
-                      <User className="h-4.5 w-4.5 text-emerald-700 dark:text-emerald-400 group-hover:text-black" />
+                      <User className="h-4.5 w-4.5 text-emerald-400 group-hover:text-black" />
                     </div>
                     <div className="flex-1">
                       <div className="text-xs font-bold text-primary group-hover:text-emerald-400 transition-colors">Relatório Individualizado do Técnico</div>
-                      <div className="text-[10px] text-muted mt-1 font-medium leading-relaxed">Gera um PDF elegante contendo apenas as métricas de performance, categorias e lista de chamados de <strong className="text-emerald-700 dark:text-emerald-400">{selectedTechForExport}</strong>.</div>
+                      <div className="text-[10px] text-muted mt-1 font-medium leading-relaxed">Gera um PDF elegante contendo apenas as métricas de performance, categorias e lista de chamados de <strong className="text-emerald-400">{selectedTechForExport}</strong>.</div>
                     </div>
                   </button>
                 )}
@@ -1302,13 +1681,13 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-default flex items-center justify-between bg-app/60">
               <div className="flex items-center gap-3">
-                <div className="h-10 w-10 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-700 dark:text-emerald-400 shrink-0">
+                <div className="h-10 w-10 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
                   <FileText className="h-5 w-5" />
                 </div>
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-sm sm:text-base font-extrabold text-primary">
-                      Chamados da Categoria: <span className="text-emerald-700 dark:text-emerald-400">{selectedCategoryForDetails}</span>
+                      Chamados da Categoria: <span className="text-emerald-400">{selectedCategoryForDetails}</span>
                     </h3>
                     <span className="text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2.5 py-0.5 rounded-full font-mono">
                       {
@@ -1366,7 +1745,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                     onClick={() => setCategoryStatusTab(tab.id)}
                     className={`px-2.5 py-1 rounded-lg border font-bold transition-all cursor-pointer ${
                       categoryStatusTab === tab.id
-                        ? "bg-emerald-600/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/40"
+                        ? "bg-emerald-600/20 text-emerald-400 border-emerald-500/40"
                         : "bg-app text-secondary border-default hover:border-default"
                     }`}
                   >
@@ -1437,22 +1816,22 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                       {/* Header row: ID, Badges, Date */}
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-default/80 pb-3">
                         <div className="flex flex-wrap items-center gap-2 font-mono">
-                          <span className="text-xs font-black text-emerald-700 dark:text-emerald-400 bg-emerald-950/60 border border-emerald-500/20 px-2 py-0.5 rounded-md">
+                          <span className="text-xs font-black text-emerald-400 bg-emerald-950/60 border border-emerald-500/20 px-2 py-0.5 rounded-md">
                             #{ticket.id}
                           </span>
                           <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-md ${
-                            ticket.status === "Aberto" ? "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20" :
-                            ticket.status === "Em Atendimento" ? "bg-teal-500/10 text-teal-700 dark:text-teal-400 border border-teal-500/20" :
-                            ticket.status === "Resolvido" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20" :
+                            ticket.status === "Aberto" ? "bg-amber-500/10 text-amber-400 border border-amber-500/20" :
+                            ticket.status === "Em Atendimento" ? "bg-teal-500/10 text-teal-400 border border-teal-500/20" :
+                            ticket.status === "Resolvido" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" :
                             ticket.status === "Fechado" ? "bg-surface-2/40 text-secondary border border-default/30" :
                             "bg-surface text-secondary border border-default"
                           }`}>
                             {ticket.status}
                           </span>
                           <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-md ${
-                            ticket.priority === "Urgente" ? "bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20" :
-                            ticket.priority === "Alta" ? "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20" :
-                            ticket.priority === "Média" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20" :
+                            ticket.priority === "Urgente" ? "bg-rose-500/10 text-rose-400 border border-rose-500/20" :
+                            ticket.priority === "Alta" ? "bg-amber-500/10 text-amber-400 border border-amber-500/20" :
+                            ticket.priority === "Média" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" :
                             "bg-surface text-secondary border border-default"
                           }`}>
                             Prioridade: {ticket.priority}
@@ -1472,7 +1851,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                         </h4>
                         <div className="flex flex-wrap items-center gap-3 text-xs text-secondary mt-1 font-mono">
                           <span className="flex items-center gap-1">
-                            <User className="w-3 h-3 text-emerald-700 dark:text-emerald-400" />
+                            <User className="w-3 h-3 text-emerald-500" />
                             Solicitante: <strong className="text-primary">{ticket.requesterName || "Não informado"}</strong>
                           </span>
                           {ticket.requesterDepartment && (
@@ -1481,7 +1860,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                             </span>
                           )}
                           {ticket.assignedTo && (
-                            <span className="text-emerald-700 dark:text-emerald-400/90 text-[11px]">
+                            <span className="text-emerald-400/90 text-[11px]">
                               Técnico: <strong>{ticket.assignedTo}</strong>
                             </span>
                           )}
@@ -1490,8 +1869,8 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
 
                       {/* DESCRIÇÃO COMPLETA DO CHAMADO */}
                       <div className="space-y-1.5 pt-1">
-                        <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400/90 uppercase tracking-wider font-mono flex items-center gap-1.5">
-                          <FileText className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                        <div className="text-[10px] font-bold text-emerald-400/90 uppercase tracking-wider font-mono flex items-center gap-1.5">
+                          <FileText className="w-3.5 h-3.5 text-emerald-400" />
                           Descrição do Chamado:
                         </div>
                         <div className="p-3.5 bg-app/70 border border-default rounded-xl text-xs text-primary leading-relaxed font-sans whitespace-pre-line shadow-inner select-text">
@@ -1507,7 +1886,7 @@ export default function SlaAnalytics({ tickets, users = [], onViewUserProfile, o
                               onSelectTicket(ticket.id);
                               setSelectedCategoryForDetails(null);
                             }}
-                            className="text-xs font-bold font-mono text-emerald-700 dark:text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 px-3 py-1.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
+                            className="text-xs font-bold font-mono text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 px-3 py-1.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
                           >
                             Abrir Chamado Completo ➔
                           </button>

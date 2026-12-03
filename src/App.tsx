@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { Ticket, Comment, UserSession, UserRole, User, Attachment } from "./types";
 import { getApiUrl, apiFetch } from "./lib/api";
 import { 
@@ -21,33 +21,10 @@ import Gran7Brand from "./components/Gran7Brand";
 import NotificationGuideModal from "./components/NotificationGuideModal";
 import NotificationCustomizerModal, { playCustomNotificationSound, SoundTone, ToastStyle } from "./components/NotificationCustomizerModal";
 import WindowsDatePicker from "./components/WindowsDatePicker";
-import AppLayout from "./components/layout/AppLayout";
-import TicketWorkspace from "./components/ticket/TicketWorkspace";
-import TicketExpandOverlay, { ExpandOrigin } from "./components/transition/TicketExpandOverlay";
-import { REVEAL } from "./components/transition/workspaceReveal";
-import { useTicketRoute, ticketIdFromPath } from "./hooks/useTicketRoute";
-import LoginLayer from "./components/transition/LoginLayer";
-import { TRANSITION_DURATION, resolveAuthFx } from "./components/transition/authTransitionConfig";
-import StatCard from "./components/ui/StatCard";
-import EmptyState from "./components/ui/EmptyState";
-import TicketTable, { TicketTableSkeleton } from "./components/queue/TicketTable";
-import QueueToolbar, { hasActiveFilters } from "./components/queue/QueueToolbar";
+import ThemeToggle from "./components/ThemeToggle";
 import logoImg from "./assets/images/logo.png";
 import logoBlack from "./assets/images/logo-black.png";
 import { useTheme } from "./hooks/useTheme";
-import { useNow } from "./hooks/useNow";
-import { USER_DEPARTMENTS, canonicalDepartment } from "./lib/departments";
-import { fileToAvatarDataUrl } from "./lib/avatar";
-import { techProfileMetrics } from "./lib/sla/dashboardData";
-import { formatBusinessMinutes } from "./lib/sla/ticketSla";
-import { isSmallSample } from "./lib/quality";
-import Avatar from "./components/ui/Avatar";
-import { PROJECTS_MODULE_ENABLED } from "./components/layout/navigation";
-import CollaboratorsPage from "./components/collaborators/CollaboratorsPage";
-import Drawer from "./components/collaborators/Drawer";
-import { DEFAULT_COLLAB_FILTERS, presenceOf, roleLabel } from "./lib/collaborators";
-import { computeSlaMetrics } from "./lib/sla/metrics";
-import { getSlaEscalation as engineSlaEscalation, isReopened as engineIsReopened, isTicketOverdue as engineIsOverdue, resolutionDueAt } from "./lib/sla/compat";
 import logoMin from "./assets/images/7.png";
 import { 
   Shield, 
@@ -99,17 +76,7 @@ import {
   Laptop,
   Mail,
   Building,
-  Activity,
-  Inbox,
-  SearchX,
-  ServerCrash,
-  Hourglass,
-  Wrench,
-  Flame,
-  AlertTriangle,
-  CheckCircle2,
-  Gauge,
-  ListTodo
+  Activity
 } from "lucide-react";
 
 const USER_PROFILES: UserSession[] = [];
@@ -193,12 +160,11 @@ interface AppNotification {
   title: string;
   requesterName: string;
   timestamp: Date;
-  type?: "ticket" | "comment" | "resolved";
+  type?: "ticket" | "comment";
   commentText?: string;
   commentAuthor?: string;
 }
 
-// Sectors available when creating/editing a collaborator.
 export default function App() {
   const { resolvedTheme } = useTheme();
 
@@ -248,15 +214,6 @@ export default function App() {
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [users, setUsers] = useState<User[]>(INITIAL_USERS);
   const [loading, setLoading] = useState<boolean>(true);
-  const [ticketsError, setTicketsError] = useState<boolean>(false);
-
-  // Transição visual Login → Interface (só visual). null = ociosa; objeto = rodando (variáveis CSS).
-  const [authFx, setAuthFx] = useState<React.CSSProperties | null>(null);
-  useEffect(() => {
-    if (!authFx) return;
-    const t = window.setTimeout(() => setAuthFx(null), TRANSITION_DURATION);
-    return () => window.clearTimeout(t);
-  }, [authFx]);
   const [isPolling, setIsPolling] = useState<boolean>(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [logoError, setLogoError] = useState<boolean>(false);
@@ -315,7 +272,6 @@ export default function App() {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const seenTicketIds = useRef<Set<string>>(new Set());
   const seenCommentIds = useRef<Set<string>>(new Set());
-  const seenTicketStatus = useRef<Map<string, string>>(new Map());
   const hasInitializedTicketsRef = useRef<boolean>(false);
   const audioUnlockedRef = useRef<boolean>(false);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -490,7 +446,7 @@ export default function App() {
   }, [currentSession]);
   
   // Selection/Detail states
-  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(() => ticketIdFromPath());
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [newCommentText, setNewCommentText] = useState<string>("");
   const [commentAttachment, setCommentAttachment] = useState<string | null>(null);
   const [commentAttachmentName, setCommentAttachmentName] = useState<string>("");
@@ -533,19 +489,12 @@ export default function App() {
   const [myTicketsViewMode, setMyTicketsViewMode] = useState<"created" | "resolved">("created");
   const [selectedTechProfile, setSelectedTechProfile] = useState<User | null>(null);
   const [isTechProfileModalOpen, setIsTechProfileModalOpen] = useState<boolean>(false);
-  // Botão que abriu o perfil: o foco volta para ele ao fechar o painel lateral.
-  const profileOpenerRef = useRef<HTMLElement | null>(null);
-  // Foto de perfil: só contas Técnico (TI/Admin) podem adicionar, trocar ou remover (o servidor também exige).
-  const photoInputRef = useRef<HTMLInputElement | null>(null);
-  const [photoBusy, setPhotoBusy] = useState<boolean>(false);
-  const [photoError, setPhotoError] = useState<string>("");
   const [profileModalTab, setProfileModalTab] = useState<"overview" | "tickets" | "metrics" | "activity">("overview");
   const [profileTicketsFilter, setProfileTicketsFilter] = useState<"all" | "active" | "resolved" | "projects">("all");
   const [isConfirmingDeleteTicket, setIsConfirmingDeleteTicket] = useState<string | null>(null);
 
   // User management states
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
-  const [isUserModalOpen, setIsUserModalOpen] = useState<boolean>(false);
   const [deletingUser, setDeletingUser] = useState<User | null>(null);
 
   // Creation state (users/collaborators)
@@ -633,7 +582,6 @@ export default function App() {
       }
     }
 
-    setTicketsError(!(loadedTickets && Array.isArray(loadedTickets)));
     if (loadedTickets && Array.isArray(loadedTickets)) {
       setTickets(loadedTickets);
       setLastUpdated(new Date());
@@ -827,8 +775,9 @@ export default function App() {
     const s = session || currentSessionRef.current;
     if (!s || (!s.email && !s.name)) return;
     try {
-      // Aviso de PRESENÇA apenas: não encerra a sessão (F5, navegação e fechar aba também disparam este evento).
-      // sendBeacon não envia cabeçalhos, então o token vai no corpo só para o servidor confirmar quem está saindo.
+      // sendBeacon can't set an Authorization header, so the token (if any)
+      // rides in the body instead — the server uses it to invalidate the
+      // session right away instead of leaving it valid until it expires.
       const blob = new Blob([JSON.stringify({ email: s.email, name: s.name, token: s.token })], { type: "application/json" });
       navigator.sendBeacon(getApiUrl("/api/offline"), blob);
     } catch (e) {}
@@ -868,7 +817,7 @@ export default function App() {
 
     if (!hasInitializedTicketsRef.current) {
       // First load: register all existing ticket IDs so we don't spam notifications on startup
-      tickets.forEach(t => { seenTicketIds.current.add(t.id); seenTicketStatus.current.set(t.id, t.status); });
+      tickets.forEach(t => seenTicketIds.current.add(t.id));
       // Also register all existing comment IDs so we don't spam comment notifications on startup
       tickets.forEach(t => {
         t.comments?.forEach(c => seenCommentIds.current.add(c.id));
@@ -882,39 +831,19 @@ export default function App() {
     const newlyDetected: AppNotification[] = [];
 
     tickets.forEach((t) => {
-      // 0. Chamado finalizado: o solicitante (colaborador) é avisado quando a TI resolve/fecha o chamado.
-      const prevStatus = seenTicketStatus.current.get(t.id);
-      seenTicketStatus.current.set(t.id, t.status);
-      const isDone = (st?: string) => st === "Resolvido" || st === "Fechado";
-      if (
-        prevStatus !== undefined && !isDone(prevStatus) && isDone(t.status) &&
-        currentSession?.role === "colaborador" && t.requesterName === currentSession?.name
-      ) {
-        shouldPlaySound = true;
-        hasNewNotification = true;
-        showDesktopNotification(
-          `✅ Chamado #${t.id} finalizado`,
-          `Seu chamado "${t.title}" foi ${t.status === "Fechado" ? "fechado" : "resolvido"} pela TI.`,
-          t.id
-        );
-        newlyDetected.push({
-          id: `notif-${Date.now()}-${t.id}-done`,
-          ticketId: t.id,
-          title: t.title,
-          requesterName: t.requesterName,
-          timestamp: new Date(),
-          type: "resolved"
-        });
-      }
-
       // 1. Check for new tickets
       if (!seenTicketIds.current.has(t.id)) {
         seenTicketIds.current.add(t.id);
         
-        // Regra: a TI só é notificada de (1) novo chamado e (2) nova mensagem do solicitante.
-        // Quem abriu o chamado não é notificado da própria ação.
-        if (currentSession?.role === "tecnico" && t.requesterName !== currentSession?.name) {
+        // Play notification sound if the current user is a technician OR if they are the collaborator who opened this ticket
+        if (currentSession?.role === "tecnico" || t.requesterName === currentSession?.name) {
           shouldPlaySound = true;
+        }
+
+        // Visual notifications (on-screen pop-ups): technicians see every new
+        // ticket; collaborators only see ones they opened themselves (e.g.
+        // when a technician opens it on their behalf).
+        if (currentSession?.role === "tecnico" || t.requesterName === currentSession?.name) {
           hasNewNotification = true;
           showDesktopNotification(
             `🔔 Novo Chamado #${t.id} • ${t.title}`,
@@ -943,16 +872,10 @@ export default function App() {
             return;
           }
 
-          // Mensagens automáticas (sistema/IA) nunca geram notificação; continuam no histórico.
-          if (c.authorRole === "system" || c.authorRole === "ai") {
-            return;
-          }
-
-          // Técnicos só são notificados por mensagens do solicitante (colaborador).
-          // Colaboradores continuam recebendo respostas da TI nos próprios chamados.
-          const isUserRelevant = currentSession?.role === "tecnico"
-            ? c.authorRole === "colaborador"
-            : t.requesterName === currentSession?.name && c.authorRole === "tecnico";
+          // Decide if user is relevant for this comment:
+          // Technicians get all comment notifications.
+          // Collaborators only get comment notifications for their own tickets.
+          const isUserRelevant = currentSession?.role === "tecnico" || t.requesterName === currentSession?.name;
 
           if (isUserRelevant) {
             shouldPlaySound = true;
@@ -1025,12 +948,6 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    // Logout EXPLÍCITO: revoga o token no servidor (e limpa a presença). `keepalive` garante o envio mesmo
-    // que a página recarregue em seguida. fetch direto (não apiFetch) para um 401 não provocar novo reload.
-    const token = currentSession?.token;
-    if (token) {
-      fetch(getApiUrl("/api/logout"), { method: "POST", headers: { Authorization: `Bearer ${token}` }, keepalive: true }).catch(() => {});
-    }
     sendOfflineBeacon(currentSession);
     setCurrentSession(null);
     localStorage.removeItem("gran7_session");
@@ -1211,69 +1128,13 @@ export default function App() {
     setIsSubmittingTicket(false);
   };
 
-  // Esc fecha o formulário de cadastro/edição mesmo quando o foco não está dentro dele.
-  useEffect(() => {
-    if (!isUserModalOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setIsUserModalOpen(false); };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [isUserModalOpen]);
-
-  const applyUserPhoto = (id: string, photo: string | null) => {
-    setUsers(prev => prev.map(u => (u.id === id ? { ...u, photo } : u)));
-    setSelectedTechProfile(prev => (prev && prev.id === id ? { ...prev, photo } : prev));
-  };
-
-  const handlePhotoPicked = async (file: File | undefined) => {
-    const target = selectedTechProfile;
-    if (!file || !target) return;
-    setPhotoError("");
-    setPhotoBusy(true);
-    try {
-      const photo = await fileToAvatarDataUrl(file);
-      const res = await apiFetch(`/api/users/${target.id}/photo`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ photo }) });
-      if (!res.ok) {
-        const err = await res.json().catch(() => null);
-        throw new Error(err?.error || "Não foi possível salvar a foto.");
-      }
-      applyUserPhoto(target.id, photo);
-    } catch (e: any) {
-      setPhotoError(e?.message || "Não foi possível salvar a foto.");
-    } finally {
-      setPhotoBusy(false);
-      if (photoInputRef.current) photoInputRef.current.value = "";
-    }
-  };
-
-  const handleRemovePhoto = async () => {
-    const target = selectedTechProfile;
-    if (!target) return;
-    setPhotoError("");
-    setPhotoBusy(true);
-    try {
-      const res = await apiFetch(`/api/users/${target.id}/photo`, { method: "DELETE" });
-      if (!res.ok) {
-        const err = await res.json().catch(() => null);
-        throw new Error(err?.error || "Não foi possível remover a foto.");
-      }
-      applyUserPhoto(target.id, null);
-    } catch (e: any) {
-      setPhotoError(e?.message || "Não foi possível remover a foto.");
-    } finally {
-      setPhotoBusy(false);
-    }
-  };
-
   const handleStartEditUser = (user: User) => {
     setEditingUserId(user.id);
-    // Map legacy spellings (e.g. "Contabil") onto the canonical sector list.
-    const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").trim().toLowerCase();
-    const canonicalDept = USER_DEPARTMENTS.find(d => norm(d) === norm(user.department || "")) || user.department;
     setNewUserForm({
       name: user.name,
       email: user.email,
       password: user.password || "",
-      department: canonicalDept,
+      department: user.department,
       role: user.role
     });
     setUserFormError("");
@@ -1324,13 +1185,6 @@ export default function App() {
           savedUser = await response.json();
           apiSucceeded = true;
         }
-      } else if (response.status >= 400 && response.status < 500) {
-        // Server explicitly rejected the change (validation, permission, duplicate e-mail…):
-        // show the reason instead of pretending it was saved locally.
-        const errData = await response.json().catch(() => null);
-        setUserFormError(errData?.error || "Não foi possível salvar o colaborador.");
-        setIsSubmittingUser(false);
-        return;
       }
     } catch (error) {
       console.warn("Erro ao salvar colaborador na API, salvando via Supabase/Local:", error);
@@ -1357,10 +1211,10 @@ export default function App() {
     }
 
     if (editingUserId) {
+      setUserFormSuccess(`Colaborador ${savedUser.name} atualizado com sucesso!`);
       handleCancelEditUser();
-      setIsUserModalOpen(false);
     } else {
-      setIsUserModalOpen(false);
+      setUserFormSuccess(`Colaborador ${savedUser.name} cadastrado com sucesso!`);
       setNewUserForm({
         name: "",
         email: "",
@@ -1415,7 +1269,6 @@ export default function App() {
     // apply the change locally/to Supabase once the server has confirmed it,
     // so a rejected request can't be forced through via the optimistic
     // update or the direct-to-Supabase fallback.
-    let serverTicket: Ticket | null = null;
     try {
       const payload = {
         ...fields,
@@ -1432,18 +1285,17 @@ export default function App() {
         alert(errData?.error || "Não foi possível atualizar o chamado.");
         return;
       }
-      serverTicket = await response.json().catch(() => null);
     } catch (error) {
       console.warn("Erro ao atualizar chamado na API:", error);
       alert("Sem conexão com o servidor. Não foi possível atualizar o chamado.");
       return;
     }
 
-    // O servidor é a fonte oficial de status, comentários do sistema e trilha de SLA (pausas).
-    // Adotar a resposta evita que o salvamento direto do navegador sobrescreva esses campos.
-    const updatedTicket: Ticket = serverTicket && serverTicket.id === ticketId
-      ? serverTicket
-      : { ...targetTicket, ...fields, updatedAt: new Date().toISOString() };
+    const updatedTicket: Ticket = {
+      ...targetTicket,
+      ...fields,
+      updatedAt: new Date().toISOString()
+    };
 
     setTickets(prev => prev.map(t => t.id === ticketId ? updatedTicket : t));
     saveTicketToSupabase(updatedTicket).catch(e => console.warn("Erro ao salvar chamado no Supabase pelo navegador:", e));
@@ -1478,7 +1330,7 @@ export default function App() {
     saveTicketToSupabase(updatedTicket).catch(e => console.warn("Erro ao salvar comentário no Supabase pelo navegador:", e));
 
     try {
-      const res = await apiFetch(`/api/tickets/${selectedTicketId}/comments`, {
+      await apiFetch(`/api/tickets/${selectedTicketId}/comments`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1489,13 +1341,6 @@ export default function App() {
           attachmentName: commentAttachmentName || undefined
         })
       });
-      // Estado oficial do servidor (ex.: SLA retomado quando o solicitante responde).
-      const data = res.ok ? await res.json().catch(() => null) : null;
-      if (data?.ticket?.id === targetTicket.id) {
-        const official: Ticket = data.ticket;
-        setTickets(prev => prev.map(t => t.id === official.id ? official : t));
-        saveTicketToSupabase(official).catch(e => console.warn("Erro ao salvar chamado no Supabase pelo navegador:", e));
-      }
     } catch (error) {
       console.warn("Erro ao enviar comentário para API:", error);
     }
@@ -1575,85 +1420,9 @@ export default function App() {
   ) : null;
 
   // Selected ticket calculation
-  // Técnicos veem qualquer chamado; colaboradores apenas os próprios (vale também para acesso direto por URL).
   const selectedTicket = useMemo(() => {
-    const t = tickets.find(x => x.id === selectedTicketId);
-    if (!t || !currentSession) return null;
-    return currentSession.role === "tecnico" || t.requesterName === currentSession.name ? t : null;
-  }, [tickets, selectedTicketId, currentSession]);
-
-  // ── Workspace do chamado: rota /chamados/:id, transição e retorno ──
-  const closeTicket = useTicketRoute(selectedTicketId, setSelectedTicketId);
-  const reduceMotion = useReducedMotion() ?? false;
-  const contentRef = useRef<HTMLDivElement>(null);
-  const queueScrollRef = useRef(0);
-  const pressTimerRef = useRef<number | undefined>(undefined);
-  const [pressedTicketId, setPressedTicketId] = useState<string | null>(null);
-  const [expandOrigin, setExpandOrigin] = useState<ExpandOrigin | null>(null);
-
-  useEffect(() => () => window.clearTimeout(pressTimerRef.current), []);
-
-  const openTicket = useCallback((id: string, origin?: DOMRect) => {
-    if (pressTimerRef.current) return; // ignora duplo clique durante a transição
-    queueScrollRef.current = contentRef.current?.scrollTop ?? 0;
-    if (reduceMotion || !origin) {
-      setSelectedTicketId(id);
-      return;
-    }
-    const title = tickets.find(t => t.id === id)?.title ?? "";
-    setPressedTicketId(id);
-    pressTimerRef.current = window.setTimeout(() => {
-      pressTimerRef.current = undefined;
-      setPressedTicketId(null);
-      setExpandOrigin({ id, title, rect: { top: origin.top, left: origin.left, width: origin.width, height: origin.height } });
-      setSelectedTicketId(id);
-    }, REVEAL.pressMs);
-  }, [reduceMotion, tickets]);
-
-  // Esc volta para a fila (sem interferir em campos de texto nem na pré-visualização de imagem)
-  useEffect(() => {
-    if (!selectedTicketId) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || previewImage) return;
-      const el = e.target as HTMLElement | null;
-      if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
-      closeTicket();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [selectedTicketId, previewImage, closeTicket]);
-
-  // Mesma lógica de leitura/compressão usada antes pelo modal (seleção de arquivo e colagem de imagem)
-  const attachFileToComment = (file: File, fallbackName = "anexo") => {
-    const name = file.name || fallbackName;
-    const readPlain = () => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setCommentAttachment(reader.result as string);
-        setCommentAttachmentName(name);
-      };
-      reader.readAsDataURL(file);
-    };
-    if (file.type.startsWith("image/")) {
-      compressImage(file)
-        .then((url) => {
-          setCommentAttachment(url);
-          setCommentAttachmentName(name);
-        })
-        .catch(readPlain);
-    } else {
-      readPlain();
-    }
-  };
-
-  const toggleDesktopNotifications = async () => {
-    if (desktopNotificationPermission === "granted") {
-      testDesktopNotification();
-    } else {
-      const res = await requestDesktopNotificationPermission();
-      if (res === "granted") testDesktopNotification();
-    }
-  };
+    return tickets.find(t => t.id === selectedTicketId) || null;
+  }, [tickets, selectedTicketId]);
 
   const isAssignedToOther = useMemo(() => {
     return !!(selectedTicket && currentSession && currentSession.role === "tecnico" && selectedTicket.assignedTo && !getAssignedTechs(selectedTicket.assignedTo).includes(currentSession.name));
@@ -1667,25 +1436,48 @@ export default function App() {
     );
   }, [tickets, currentSession]);
 
-  // Todos os prazos/vencimentos vêm do motor único (src/lib/sla), em horas úteis. O campo legado
-  // `slaLimit` (horas corridas) não decide mais atraso, urgência nem vencimento exibido.
-  // `nowMs` se atualiza a cada minuto para os selos refletirem o tempo útil decorrido.
-  const nowMs = useNow(60_000);
-  const isTicketOverdue = useCallback((t: Ticket) => engineIsOverdue(t, nowMs), [nowMs]);
-  const getSlaEscalation = useCallback((t: Ticket) => engineSlaEscalation(t, nowMs), [nowMs]);
+  // Helper function to check if a ticket/project is overdue
+  const isTicketOverdue = useCallback((t: Ticket) => {
+    if (t.status === "Resolvido" || t.status === "Fechado") return false;
+    if (t.projectDeadline) {
+      const deadlineDate = new Date(t.projectDeadline);
+      deadlineDate.setHours(23, 59, 59, 999);
+      return deadlineDate.getTime() < Date.now();
+    }
+    return new Date(t.slaLimit).getTime() < Date.now();
+  }, []);
+
+  // SLA escalation badge: how urgent an open ticket looks based on how much
+  // time remains until its real deadline (projectDeadline or slaLimit).
+  const getSlaEscalation = useCallback((t: Ticket): { label: string; textClass: string } => {
+    if (t.status === "Resolvido" || t.status === "Fechado") {
+      return { label: "CONCLUÍDO", textClass: "text-emerald-400" };
+    }
+    const start = new Date(t.createdAt).getTime();
+    let deadline: number;
+    if (t.projectDeadline) {
+      const deadlineDate = new Date(t.projectDeadline);
+      deadlineDate.setHours(23, 59, 59, 999);
+      deadline = deadlineDate.getTime();
+    } else {
+      deadline = new Date(t.slaLimit).getTime();
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return { label: "ATRASADO", textClass: "text-rose-400" };
+    const totalDuration = Math.max(deadline - start, 1);
+    const remainingRatio = remaining / totalDuration;
+    if (remainingRatio <= 0.15) return { label: "URGÊNCIA", textClass: "text-orange-400" };
+    if (remainingRatio <= 0.4) return { label: "ATENÇÃO", textClass: "text-amber-400" };
+    return { label: "DENTRO PRAZO", textClass: "text-emerald-400" };
+  }, []);
 
   // Filtered tickets calculation
   const filteredTickets = useMemo(() => {
-    const byNewest = (a: Ticket, b: Ticket) => {
-      const ta = new Date(a.createdAt).getTime() || 0;
-      const tb = new Date(b.createdAt).getTime() || 0;
-      return tb - ta;
-    };
-    return [...userVisibleTickets].sort(byNewest).filter(t => {
+    return userVisibleTickets.filter(t => {
       // Tab filtering: hide active projects from normal ticket queue and vice versa
       if (activeTab === "painel") {
         // "Fila de Chamados" hides active projects
-        if (PROJECTS_MODULE_ENABLED && t.projectDeadline && t.status !== "Resolvido" && t.status !== "Fechado") {
+        if (t.projectDeadline && t.status !== "Resolvido" && t.status !== "Fechado") {
           return false;
         }
       } else if (activeTab === "projetos") {
@@ -1706,7 +1498,7 @@ export default function App() {
       const matchesPriority = selectedPriority === "All" || t.priority === selectedPriority;
       const matchesStatus = 
         selectedStatus === "All" || 
-        (selectedStatus === "Active" ? (t.status === "Aberto" || t.status === "Em Atendimento" || t.status === "Aguardando Solicitante") : t.status === selectedStatus);
+        (selectedStatus === "Active" ? (t.status === "Aberto" || t.status === "Em Atendimento") : t.status === selectedStatus);
 
       return matchesSearch && matchesCategory && matchesPriority && matchesStatus;
     });
@@ -1716,7 +1508,7 @@ export default function App() {
   const totalTickets = userVisibleTickets.length;
   // Fila Ativa excludes active projects with long dates
   const activeTickets = useMemo(() => {
-    return userVisibleTickets.filter(t => t.status !== "Resolvido" && t.status !== "Fechado" && (!PROJECTS_MODULE_ENABLED || !t.projectDeadline));
+    return userVisibleTickets.filter(t => t.status !== "Resolvido" && t.status !== "Fechado" && !t.projectDeadline);
   }, [userVisibleTickets]);
 
   const activeProjects = useMemo(() => {
@@ -1740,17 +1532,9 @@ export default function App() {
     return allActiveTickets.filter(t => isTicketOverdue(t));
   }, [allActiveTickets, isTicketOverdue]);
 
-  // Eficiência do SLA = resolvidos dentro do prazo / resolvidos avaliáveis (horas úteis).
-  // Sem chamados avaliáveis o resultado é `null` ("sem dados"), nunca 100%.
-  const slaMetrics = useMemo(() => computeSlaMetrics(userVisibleTickets, nowMs), [userVisibleTickets, nowMs]);
-  // SLA e TMA do técnico no perfil: resolvidos no prazo ÷ resolvidos avaliáveis (SLA original, horas úteis) e
-  // tempo útil médio até a primeira resolução. Mesmo motor e mesma regra de responsável da tabela
-  // "Desempenho por Técnico"; sem dados ⇒ null (nunca 100%).
-  const profileTechSla = useMemo(() => {
-    if (!isTechProfileModalOpen || !selectedTechProfile) return null;
-    return techProfileMetrics(tickets, selectedTechProfile.name, nowMs);
-  }, [isTechProfileModalOpen, selectedTechProfile?.name, tickets, nowMs]);
-  const slaCompliance = slaMetrics.resolution.pct;
+  const slaCompliance = useMemo(() => {
+    return totalTickets > 0 ? Math.round(((totalTickets - overdueTickets.length) / totalTickets) * 100) : 100;
+  }, [totalTickets, overdueTickets]);
 
   // Category counts
   const catStats = useMemo(() => {
@@ -1766,34 +1550,22 @@ export default function App() {
     return stats;
   }, [userVisibleTickets]);
 
-  // Chamado só após a autenticação ter sido confirmada pelo servidor (LoginScreen); não refaz o login.
-  const handleLoginSuccess = (session: UserSession) => {
-    // Sem animação quando precisa trocar a senha (outra tela) ou com movimento reduzido.
-    const fx = session.mustChangePassword ? null : resolveAuthFx();
-    if (fx) setAuthFx(fx);
-    setCurrentSession(session);
-    localStorage.setItem("gran7_session", JSON.stringify(session));
-    if (session.email || session.name) {
-      apiFetch("/api/heartbeat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: session.email, name: session.name })
-      }).then(() => fetchUsers()).catch(() => {});
-    }
-  };
-
-  // A tela de login permanece montada (mesma posição na árvore) enquanto a transição roda.
-  const loginLayer = (!currentSession || authFx) ? (
-    <LoginLayer exiting={!!authFx && !!currentSession} vars={authFx}>
-      <LoginScreen onLoginSuccess={handleLoginSuccess} />
-    </LoginLayer>
-  ) : null;
-
   if (!currentSession) {
     return (
       <>
-        {null}
-        {loginLayer}
+        <LoginScreen
+          onLoginSuccess={(session) => {
+            setCurrentSession(session);
+            localStorage.setItem("gran7_session", JSON.stringify(session));
+            if (session.email || session.name) {
+              apiFetch("/api/heartbeat", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ email: session.email, name: session.name })
+              }).then(() => fetchUsers()).catch(() => {});
+            }
+          }} 
+        />
         {preloaderJSX}
       </>
     );
@@ -1818,160 +1590,313 @@ export default function App() {
     );
   }
 
-  const isQueueTab = activeTab !== "projetos" && activeTab !== "sla" && activeTab !== "colaboradores" && activeTab !== "banco_dados";
-
   return (
-    <>
-    <div
-      className={`bg-app text-primary font-sans relative${authFx ? " g7-enter" : ""}`}
-      style={authFx ?? undefined}
-    >
-      <AppLayout
-        activeTab={activeTab}
-        contentRef={contentRef}
-        onNavigate={(tab) => { if (selectedTicketId) closeTicket(); setActiveTab(tab); }}
-        onGoHome={() => { if (selectedTicketId) closeTicket(); handleGoToHome(); }}
-        isTechUser={isTechUser}
-        user={{ name: currentSession.name, department: currentSession.department, photo: users.find(u => u.email && currentSession.email && u.email.toLowerCase() === currentSession.email.toLowerCase())?.photo ?? null }}
-        logoSrc={resolvedTheme === "light" ? logoBlack : logoImg}
-        markSrc={logoMin}
-        searchTerm={searchTerm}
-        onSearchChange={(value) => {
-          if (selectedTicketId) closeTicket();
-          setSearchTerm(value);
-          if (activeTab !== "painel" && activeTab !== "projetos") setActiveTab("painel");
-        }}
-        techStatus={users
-          .filter(u => u.role === "tecnico")
-          .map((u, idx) => ({
-            key: u.id || String(idx),
-            name: u.name,
-            isOnline: !!(u.isOnline || (currentSession && (
-              (u.email && currentSession.email && u.email.toLowerCase() === currentSession.email.toLowerCase()) ||
-              (u.name && currentSession.name && u.name.toLowerCase() === currentSession.name.toLowerCase())
-            ))),
-          }))
-          .sort((a, b) => (b.isOnline ? 1 : 0) - (a.isOnline ? 1 : 0))}
-        notificationPermission={typeof window !== "undefined" && "Notification" in window ? desktopNotificationPermission : "unsupported"}
-        onRequestNotifications={() => { requestDesktopNotificationPermission(); }}
-        onOpenNotificationGuide={() => setIsNotificationGuideOpen(true)}
-        onTestNotification={() => { testDesktopNotification(); }}
-        onLogout={() => { setSelectedTicketId(null); handleLogout(); }}
-        onOpenProfile={() => {
-          const myProfile = users.find(u => u.name === currentSession.name || (u.email && currentSession.email && u.email.toLowerCase() === currentSession.email.toLowerCase())) || {
-            id: "self",
-            name: currentSession.name,
-            email: currentSession.email || `${currentSession.name.toLowerCase().replace(/s+/g, ".")}@gran7.com.br`,
-            role: currentSession.role,
-            department: currentSession.department || "Geral",
-            isOnline: true
-          };
-          setSelectedTechProfile(myProfile);
-          setProfileModalTab("overview");
-          setProfileTicketsFilter("all");
-          setIsTechProfileModalOpen(true);
-        }}
-      >
-      {/* Main Full-Width Content Container */}
-      <AnimatePresence mode="wait" initial={false}>
-      {selectedTicketId ? (
-        <motion.div
-          key="ticket-workspace"
-          className="md:h-full"
-          initial={false}
-          exit={reduceMotion ? { opacity: 0, transition: { duration: 0.01 } } : { opacity: 0, scale: REVEAL.exit.scale, transition: { duration: REVEAL.exit.duration, ease: REVEAL.ease } }}
+    <div className="min-h-screen bg-app text-primary flex flex-col font-sans relative">
+      {/* Gran7 Top Horizontal Navbar (Full-width top bar matching screenshot) */}
+      <header className="w-full bg-app border-b border-default/80 sticky top-0 z-40 px-4 sm:px-6 lg:px-8 py-3.5 grid grid-cols-[1fr_auto_1fr] items-center gap-4 backdrop-blur-md">
+        {/* Left: Brand Logo */}
+        <div className="flex items-center shrink-0 justify-self-start">
+          <button 
+            onClick={handleGoToHome}
+            className="flex items-center gap-3 hover:opacity-90 transition cursor-pointer shrink-0"
+            title="Ir para o início"
+          >
+            <img src={resolvedTheme === "light" ? logoBlack : logoImg} alt="GRAN7" className="h-8 sm:h-9 w-auto object-contain" />
+          </button>
+        </div>
+
+        {/* Center: Desktop Top Nav Tabs (Gran7 Pill Bar) */}
+        <div className="hidden nav:flex items-center justify-self-center">
+          <div className="flex items-center gap-1.5 bg-surface/90 p-1.5 rounded-full border border-default">
+            <button
+              onClick={() => setActiveTab("painel")}
+              className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                activeTab === "painel" 
+                  ? "bg-emerald-600 text-white shadow-lg" 
+                  : "text-secondary hover:text-primary hover:bg-surface-2/60"
+              }`}
+            >
+              Fila de Chamados
+            </button>
+
+            {isTechUser && (
+              <>
+                <button
+                  onClick={() => setActiveTab("projetos")}
+                  className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                    activeTab === "projetos" 
+                      ? "bg-emerald-600 text-white shadow-lg" 
+                      : "text-secondary hover:text-primary hover:bg-surface-2/60"
+                  }`}
+                >
+                  Projetos em Andamento
+                </button>
+                
+                <button
+                  onClick={() => setActiveTab("sla")}
+                  className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                    activeTab === "sla" 
+                      ? "bg-emerald-600 text-white shadow-lg" 
+                      : "text-secondary hover:text-primary hover:bg-surface-2/60"
+                  }`}
+                >
+                  Análise de SLA
+                </button>
+                
+                <button
+                  onClick={() => setActiveTab("colaboradores")}
+                  className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                    activeTab === "colaboradores" 
+                      ? "bg-emerald-600 text-white shadow-lg" 
+                      : "text-secondary hover:text-primary hover:bg-surface-2/60"
+                  }`}
+                >
+                  Gestão de Colaboradores
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Right: User Role Pill, Profile Avatar & Create Ticket CTA */}
+        <div className="flex items-center gap-2.5 sm:gap-3 shrink-0 justify-self-end">
+          {/* User Session Role Badge */}
+          <div className="hidden sm:flex items-center gap-2 bg-surface px-3 py-1.5 rounded-full border border-default text-xs">
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
+            <span className="font-black text-[10px] tracking-wider text-secondary uppercase">
+              {isTechUser ? "ADMINISTRATIVO / TI GRAN7" : "COLABORADOR"}
+            </span>
+          </div>
+
+          {/* User Profile Avatar Pill */}
+          <button
+            onClick={() => {
+              const myProfile = users.find(u => u.name === currentSession.name || (u.email && currentSession.email && u.email.toLowerCase() === currentSession.email.toLowerCase())) || {
+                id: "self",
+                name: currentSession.name,
+                email: currentSession.email || `${currentSession.name.toLowerCase().replace(/\s+/g, ".")}@gran7.com.br`,
+                role: currentSession.role,
+                department: currentSession.department || "Geral",
+                isOnline: true
+              };
+              setSelectedTechProfile(myProfile);
+              setProfileModalTab("overview");
+              setProfileTicketsFilter("all");
+              setIsTechProfileModalOpen(true);
+            }}
+            className="w-9 h-9 rounded-full bg-surface border border-default flex items-center justify-center text-xs font-black text-emerald-400 hover:bg-surface-2 hover:border-emerald-500 transition cursor-pointer shadow-md ring-2 ring-emerald-500/20"
+            title={`Ver perfil completo: ${currentSession.name}`}
+          >
+            {currentSession.name.split(" ").map(n => n[0]).join("").substring(0, 2).toUpperCase()}
+          </button>
+
+          {/* Theme Toggle */}
+          <ThemeToggle />
+
+          {/* Logout Button */}
+          <button
+            onClick={handleLogout}
+            className="p-2 bg-surface hover:bg-rose-950/40 border border-default hover:border-rose-500/30 text-secondary hover:text-rose-400 rounded-full transition cursor-pointer"
+            title="Sair da Conta"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+
+
+          {/* Mobile Menu Toggle Button */}
+          <button
+            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+            className="nav:hidden p-2 rounded-full bg-surface border border-default text-secondary hover:text-primary"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+        </div>
+      </header>
+
+      {/* Mobile Horizontal Sub-Navigation Bar */}
+      <div className="nav:hidden bg-app border-b border-default/80 px-4 py-2.5 overflow-x-auto flex items-center gap-2 no-scrollbar">
+        <button
+          onClick={() => setActiveTab("painel")}
+          className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
+            activeTab === "painel" ? "bg-emerald-600 text-white" : "bg-surface text-secondary border border-default"
+          }`}
         >
-          {selectedTicket ? (
-            <TicketWorkspace
-              ticket={selectedTicket}
-              currentSession={currentSession}
-              users={users}
-              isTechUser={isTechUser}
-              isAssignedToOther={isAssignedToOther}
-              isOverdue={isTicketOverdue(selectedTicket)}
-              slaLabel={getSlaEscalation(selectedTicket).label}
-              getAssignedTechs={getAssignedTechs}
-              getFirstAssignedTech={getFirstAssignedTech}
-              onUpdateMeta={handleUpdateTicketMeta}
-              onDelete={handleDeleteTicket}
-              confirmingDeleteId={isConfirmingDeleteTicket}
-              setConfirmingDeleteId={setIsConfirmingDeleteTicket}
-              notificationPermission={typeof window !== "undefined" && "Notification" in window ? desktopNotificationPermission : "unsupported"}
-              onToggleNotifications={toggleDesktopNotifications}
-              onPreviewImage={setPreviewImage}
-              commentText={newCommentText}
-              setCommentText={setNewCommentText}
-              commentAttachment={commentAttachment}
-              commentAttachmentName={commentAttachmentName}
-              onClearAttachment={() => { setCommentAttachment(null); setCommentAttachmentName(""); }}
-              onAttachFile={attachFileToComment}
-              onSubmitComment={handleAddComment}
-              onBack={closeTicket}
-              reduceMotion={reduceMotion}
+          Fila de Chamados
+        </button>
+        {isTechUser && (
+          <>
+            <button
+              onClick={() => setActiveTab("projetos")}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
+                activeTab === "projetos" ? "bg-emerald-600 text-white" : "bg-surface text-secondary border border-default"
+              }`}
+            >
+              Projetos em Andamento
+            </button>
+            <button
+              onClick={() => setActiveTab("sla")}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
+                activeTab === "sla" ? "bg-emerald-600 text-white" : "bg-surface text-secondary border border-default"
+              }`}
+            >
+              Análise de SLA
+            </button>
+            <button
+              onClick={() => setActiveTab("colaboradores")}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
+                activeTab === "colaboradores" ? "bg-emerald-600 text-white" : "bg-surface text-secondary border border-default"
+              }`}
+            >
+              Gestão de Colaboradores
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* Animated Mobile Slide-out Drawer */}
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setMobileMenuOpen(false)}
+              className="fixed inset-0 bg-app/80 backdrop-blur-sm z-50 nav:hidden"
             />
-          ) : loading ? (
-            <div className="p-6 max-w-[1800px] mx-auto" aria-busy="true" aria-label="Carregando chamado">
-              <div className="h-16 rounded-xl bg-surface border border-default motion-safe:animate-pulse" />
-              <div className="mt-4 grid grid-cols-1 xl:grid-cols-[28fr_45fr_27fr] gap-4">
-                {[0, 1, 2].map(i => <div key={i} className="h-80 rounded-xl bg-surface border border-default motion-safe:animate-pulse" />)}
+            <motion.div
+              initial={{ x: "-100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "-100%" }}
+              transition={{ type: "spring", damping: 25, stiffness: 200 }}
+              className="fixed inset-y-0 left-0 w-4/5 max-w-[320px] bg-app border-r border-default z-50 flex flex-col nav:hidden overflow-hidden shadow-2xl"
+            >
+              <div className="p-4 flex items-center justify-between border-b border-default bg-surface">
+                <img src={resolvedTheme === "light" ? logoBlack : logoImg} alt="GRAN7" className="h-8 w-auto object-contain" />
+                <button
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="p-1.5 rounded-lg bg-surface-2 text-secondary hover:text-primary"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                <div className="p-3.5 bg-surface/90 rounded-2xl border border-default">
+                  <p className="text-xs font-bold text-primary">{currentSession.name}</p>
+                  <p className="text-[10px] text-secondary">{currentSession.department}</p>
+                </div>
+                <div className="space-y-1">
+                  <button
+                    onClick={() => { setActiveTab("painel"); setMobileMenuOpen(false); }}
+                    className="w-full text-left px-4 py-2.5 rounded-xl text-xs font-bold text-primary hover:bg-surface flex items-center gap-2"
+                  >
+                    <Layers className="h-4 w-4 text-emerald-400" />
+                    Fila de Chamados
+                  </button>
+                  {currentSession.role === "tecnico" && (
+                    <>
+                      <button
+                        onClick={() => { setActiveTab("projetos"); setMobileMenuOpen(false); }}
+                        className="w-full text-left px-4 py-2.5 rounded-xl text-xs font-bold text-primary hover:bg-surface flex items-center gap-2"
+                      >
+                        <FolderKanban className="h-4 w-4 text-emerald-400" />
+                        Projetos em Andamento
+                      </button>
+                      <button
+                        onClick={() => { setActiveTab("sla"); setMobileMenuOpen(false); }}
+                        className="w-full text-left px-4 py-2.5 rounded-xl text-xs font-bold text-primary hover:bg-surface flex items-center gap-2"
+                      >
+                        <Clock className="h-4 w-4 text-emerald-400" />
+                        Análise de SLA
+                      </button>
+                      <button
+                        onClick={() => { setActiveTab("colaboradores"); setMobileMenuOpen(false); }}
+                        className="w-full text-left px-4 py-2.5 rounded-xl text-xs font-bold text-primary hover:bg-surface flex items-center gap-2"
+                      >
+                        <Users className="h-4 w-4 text-emerald-400" />
+                        Gestão de Colaboradores
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* Main Full-Width Content Container */}
+      <main className="flex-1 w-full max-w-[1600px] mx-auto p-4 sm:p-6 lg:p-8 flex flex-col gap-6 overflow-x-hidden">
+        
+        {/* Top Header Controls / Page Subheader */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-default/80 pb-5">
+          <div>
+            <h2 className="text-2xl sm:text-3xl font-display font-black text-primary tracking-tight">
+              Chamados em Aberto
+            </h2>
+            <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-xs text-secondary mt-1 font-medium">
+              <div className="flex items-center gap-1.5 text-secondary">
+                <RefreshCw className={`h-3.5 w-3.5 ${isPolling ? "animate-spin text-emerald-400" : ""}`} />
+                <span>Atualizado: {lastUpdated ? lastUpdated.toLocaleTimeString("pt-BR") : "--:--:--"}</span>
               </div>
             </div>
-          ) : (
-            <EmptyState
-              icon={SearchX}
-              title="Chamado não encontrado"
-              description="Ele pode ter sido removido ou você não tem permissão para visualizá-lo."
-              secondaryAction={{ label: "Voltar para a fila", onClick: closeTicket }}
-            />
-          )}
-        </motion.div>
-      ) : (
-      <motion.div
-        key="queue-view"
-        initial={reduceMotion ? false : { opacity: 0, y: REVEAL.queueIn.y }}
-        animate={{ opacity: 1, y: 0, transition: { duration: reduceMotion ? 0 : REVEAL.queueIn.duration, ease: REVEAL.ease } }}
-        exit={{ opacity: 0, transition: { duration: 0.01 } }}
-        onAnimationStart={() => {
-          if (queueScrollRef.current && contentRef.current) contentRef.current.scrollTop = queueScrollRef.current;
-        }}
-      >
-      <main className="w-full max-w-[1800px] mx-auto p-4 sm:p-6 lg:p-8 flex flex-col gap-6">
-        
-        {/* Cabeçalho da página — somente no módulo Fila de Chamados */}
-        {isQueueTab && (
-          <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-            <div className="min-w-0">
-              <h2 className="font-display text-2xl font-bold tracking-tight text-primary">Fila de Chamados</h2>
-              <p className="mt-1.5 text-sm text-secondary">Acompanhe, priorize e atenda os chamados abertos pela empresa.</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => fetchTickets(true)}
-                disabled={isPolling}
-                title="Atualizar lista"
-                className="h-9 px-3 inline-flex items-center gap-2 rounded-lg border border-default bg-surface hover:bg-surface-2 text-[13px] text-secondary hover:text-primary transition-colors duration-150 cursor-pointer disabled:opacity-70"
-              >
-                <RefreshCw className={`h-4 w-4 ${isPolling ? "motion-safe:animate-spin text-emerald-500" : ""}`} />
-                <span className="hidden lg:inline tabular-nums whitespace-nowrap">
-                  {lastUpdated ? `Atualizado às ${lastUpdated.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : "Atualizar"}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Minimalist Top Active IT Team Status Bar */}
+            <div className="flex items-center justify-between gap-2 bg-surface border border-default/80 rounded-lg px-3 py-1.5 shadow-sm my-1">
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Users className="h-3 w-3 text-emerald-400" />
+                <span className="text-[10px] font-bold text-secondary uppercase tracking-wider">TI ATIVA:</span>
+                <span className="text-[9px] font-extrabold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded-full">
+                  {users.filter(u => u.role === "tecnico" && (u.isOnline || (currentSession && (u.email === currentSession.email || u.name === currentSession.name)))).length} / {users.filter(u => u.role === "tecnico").length}
                 </span>
-                <span className="md:hidden sr-only">Atualizar</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setNewTicketForm((f) => ({ ...f, projectDeadline: "" }));
-                  setIsNewTicketModalOpen(true);
-                }}
-                className="h-9 px-4 inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white text-sm font-semibold shadow-card transition-colors duration-150 cursor-pointer"
-              >
-                <PlusCircle className="h-4 w-4" />
-                Novo Chamado
-              </button>
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-0.5">
+                {users
+                  .filter(u => u.role === "tecnico")
+                  .map(u => {
+                    const isOnline = !!(u.isOnline || (currentSession && (
+                      (u.email && currentSession.email && u.email.toLowerCase() === currentSession.email.toLowerCase()) ||
+                      (u.name && currentSession.name && u.name.toLowerCase() === currentSession.name.toLowerCase())
+                    )));
+                    return { ...u, isOnline };
+                  })
+                  .sort((a, b) => (b.isOnline ? 1 : 0) - (a.isOnline ? 1 : 0))
+                  .map((user, idx) => (
+                    <div
+                      key={user.id || idx}
+                      className={`flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] shrink-0 transition ${
+                        user.isOnline
+                          ? "bg-emerald-500/10 border-emerald-500/30 text-primary"
+                          : "bg-surface/60 border-default/60 text-secondary"
+                      }`}
+                      title={`${user.name} - ${user.isOnline ? "Online / Ativo" : "Ausente"}`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        user.isOnline ? "bg-emerald-400 animate-pulse" : "bg-surface-3"
+                      }`} />
+                      <span className="font-bold truncate max-w-[90px]">{user.name}</span>
+                      <span className={`text-[8px] font-black uppercase tracking-wider px-1 py-0.2 rounded ${
+                        user.isOnline ? "bg-emerald-500/20 text-emerald-400" : "bg-surface-2/80 text-muted"
+                      }`}>
+                        {user.isOnline ? "ON" : "OFF"}
+                      </span>
+                    </div>
+                  ))}
+              </div>
             </div>
-          </header>
-        )}
+
+            <button
+            onClick={() => setIsNewTicketModalOpen(true)}
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold rounded-full transition duration-200 flex items-center gap-2 text-xs shadow-md cursor-pointer shrink-0"
+          >
+            <PlusCircle className="h-4 w-4" />
+            <span>Abrir Novo Chamado</span>
+          </button>
+        </div>
+      </div>
 
         {/* Dynamic Bento Grid Layout */}
         <AnimatePresence mode="wait">
@@ -1986,10 +1911,6 @@ export default function App() {
               <SlaAnalytics 
                 tickets={tickets} 
                 users={users} 
-                loading={loading}
-                error={ticketsError}
-                refreshing={isPolling}
-                onRefresh={() => fetchTickets(true)}
                 onViewUserProfile={(user) => {
                   setSelectedTechProfile(user);
                   setIsTechProfileModalOpen(true);
@@ -2007,36 +1928,323 @@ export default function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -15 }}
               transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full"
+              className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start"
             >
-            <CollaboratorsPage
-              users={users.length > 0 ? users : (USER_PROFILES as unknown as User[])}
-              tickets={tickets}
-              session={currentSession}
-              getAssignedTechs={getAssignedTechs}
-              filters={{ search: colabSearchTerm, sector: colabSectorFilter, role: colabRoleFilter, status: colabStatusFilter, sort: colabSortBy }}
-              onFilters={(patch) => {
-                if (patch.search !== undefined) setColabSearchTerm(patch.search);
-                if (patch.sector !== undefined) setColabSectorFilter(patch.sector);
-                if (patch.role !== undefined) setColabRoleFilter(patch.role);
-                if (patch.status !== undefined) setColabStatusFilter(patch.status);
-                if (patch.sort !== undefined) setColabSortBy(patch.sort);
-              }}
-              onClearFilters={() => {
-                setColabSearchTerm(DEFAULT_COLLAB_FILTERS.search);
-                setColabSectorFilter(DEFAULT_COLLAB_FILTERS.sector);
-                setColabRoleFilter(DEFAULT_COLLAB_FILTERS.role);
-                setColabStatusFilter(DEFAULT_COLLAB_FILTERS.status);
-                setColabSortBy(DEFAULT_COLLAB_FILTERS.sort);
-              }}
-              onAdd={() => { handleCancelEditUser(); setIsUserModalOpen(true); }}
-              onEdit={(user) => { handleStartEditUser(user); setIsUserModalOpen(true); }}
-              onViewProfile={(user, opener) => {
-                profileOpenerRef.current = opener;
-                setSelectedTechProfile(user);
-                setIsTechProfileModalOpen(true);
-              }}
-            />
+            
+            {/* Top Stat row taking full width - Minimalist */}
+            <div className="xl:col-span-12 grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="bg-surface border border-default/80 rounded-xl p-4 flex items-center justify-between shadow-sm">
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-secondary">Total de Contas</p>
+                  <p className="text-2xl font-bold text-primary mt-1">{(users.length > 0 ? users : USER_PROFILES).length}</p>
+                </div>
+                <div className="w-8 h-8 rounded-lg bg-surface border border-default/80 flex items-center justify-center text-secondary">
+                  <Users className="w-4 h-4" />
+                </div>
+              </div>
+
+              <div className="bg-surface border border-default/80 rounded-xl p-4 flex items-center justify-between shadow-sm">
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-secondary">Equipe de TI</p>
+                  <p className="text-2xl font-bold text-emerald-400 mt-1">
+                    {(users.length > 0 ? users : USER_PROFILES).filter(u => u.role === "tecnico").length}
+                  </p>
+                </div>
+                <div className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+                  <Shield className="w-4 h-4" />
+                </div>
+              </div>
+
+              <div className="bg-surface border border-default/80 rounded-xl p-4 flex items-center justify-between shadow-sm">
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-secondary">Colaboradores</p>
+                  <p className="text-2xl font-bold text-primary mt-1">
+                    {(users.length > 0 ? users : USER_PROFILES).filter(u => u.role === "colaborador").length}
+                  </p>
+                </div>
+                <div className="w-8 h-8 rounded-lg bg-surface border border-default/80 flex items-center justify-center text-secondary">
+                  <UserIcon className="w-4 h-4" />
+                </div>
+              </div>
+            </div>
+
+            {/* Left Panel: List (Full Width) */}
+            <div className="xl:col-span-12 space-y-6">
+              {/* Collaborators List Card */}
+              <div className="bg-surface border border-default/80 rounded-2xl overflow-hidden shadow-lg">
+                {(() => {
+                  const allColabs = users.length > 0 ? users : USER_PROFILES;
+                  const colabDepartments = Array.from(new Set(
+                    allColabs.map(u => u.department).filter(Boolean)
+                  )).sort();
+
+                  // Pre-calculate ticket counts to avoid filtering full tickets array inside .sort comparator (O(N log N) -> O(N))
+                  const ticketsCreatedMap = new Map();
+                  const ticketsSolvedMap = new Map();
+                  
+                  tickets.forEach(t => {
+                    if (t.requesterName) {
+                      ticketsCreatedMap.set(t.requesterName, (ticketsCreatedMap.get(t.requesterName) || 0) + 1);
+                    }
+                    if (t.assignedTo && (t.status === "Resolvido" || t.status === "Fechado")) {
+                      const techs = getAssignedTechs(t.assignedTo);
+                      techs.forEach(tech => {
+                        ticketsSolvedMap.set(tech, (ticketsSolvedMap.get(tech) || 0) + 1);
+                      });
+                    }
+                  });
+
+                  const filteredAndSortedUsers = allColabs
+                    .filter(u => {
+                      // 1. Search filter
+                      const term = colabSearchTerm.toLowerCase();
+                      const matchesSearch = 
+                        u.name.toLowerCase().includes(term) || 
+                        (u.email && u.email.toLowerCase().includes(term)) || 
+                        (u.department && u.department.toLowerCase().includes(term));
+                      if (!matchesSearch) return false;
+
+                      // 2. Sector filter
+                      if (colabSectorFilter !== "All" && u.department !== colabSectorFilter) {
+                        return false;
+                      }
+
+                      // 3. Role filter
+                      if (colabRoleFilter !== "All") {
+                        const isTech = u.role === "tecnico";
+                        if (colabRoleFilter === "tecnico" && !isTech) return false;
+                        if (colabRoleFilter === "colaborador" && isTech) return false;
+                      }
+
+                      // 4. Online status filter
+                      const isOnline = !!(u.isOnline || (currentSession && (
+                        (u.email && currentSession.email && u.email.toLowerCase() === currentSession.email.toLowerCase()) ||
+                        (u.name && currentSession.name && u.name.toLowerCase() === currentSession.name.toLowerCase())
+                      )));
+                      if (colabStatusFilter !== "All") {
+                        if (colabStatusFilter === "online" && !isOnline) return false;
+                        if (colabStatusFilter === "offline" && isOnline) return false;
+                      }
+
+                      return true;
+                    })
+                    .sort((a, b) => {
+                      const aTicketsCreated = ticketsCreatedMap.get(a.name) || 0;
+                      const bTicketsCreated = ticketsCreatedMap.get(b.name) || 0;
+                      const aTicketsSolved = ticketsSolvedMap.get(a.name) || 0;
+                      const bTicketsSolved = ticketsSolvedMap.get(b.name) || 0;
+
+                      if (colabSortBy === "tickets_created") {
+                        return bTicketsCreated - aTicketsCreated; // Descending
+                      } else if (colabSortBy === "tickets_resolved") {
+                        return bTicketsSolved - aTicketsSolved; // Descending
+                      } else {
+                        // Default sort: online first, then alphabetical
+                        const aOnline = !!(a.isOnline || (currentSession && (
+                          (a.email && currentSession.email && a.email.toLowerCase() === currentSession.email.toLowerCase()) ||
+                          (a.name && currentSession.name && a.name.toLowerCase() === currentSession.name.toLowerCase())
+                        )));
+                        const bOnline = !!(b.isOnline || (currentSession && (
+                          (b.email && currentSession.email && b.email.toLowerCase() === currentSession.email.toLowerCase()) ||
+                          (b.name && currentSession.name && b.name.toLowerCase() === currentSession.name.toLowerCase())
+                        )));
+                        if (aOnline && !bOnline) return -1;
+                        if (!aOnline && bOnline) return 1;
+                        return a.name.localeCompare(b.name);
+                      }
+                    });
+
+                  return (
+                    <>
+                      {/* Search & Advanced Filters Bar */}
+                      <div className="p-5 border-b border-default bg-app/50 space-y-4">
+                        {/* Top Row: Title & Search */}
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                          <div>
+                            <h3 className="font-display font-extrabold text-primary text-sm flex items-center gap-2">
+                              <Users className="h-4 w-4 text-emerald-400" />
+                              Diretório de Colaboradores
+                            </h3>
+                            <p className="text-[10px] text-secondary">Visualização em tempo real das contas ativas e métricas de chamados</p>
+                          </div>
+                          <div className="relative w-full md:w-80">
+                            <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted" />
+                            <input
+                              type="text"
+                              placeholder="Buscar por nome, email ou setor..."
+                              value={colabSearchTerm}
+                              onChange={(e) => setColabSearchTerm(e.target.value)}
+                              className="w-full bg-app border border-default rounded-xl py-1.5 pl-9 pr-3 text-xs text-primary placeholder-slate-600 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/20 transition-all"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Bottom Row: Quick filters dropdowns */}
+                        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 pt-3 border-t border-default/40">
+                          {/* Sector Filter */}
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[9px] font-bold text-muted uppercase tracking-wider">Setor / Departamento</label>
+                            <select
+                              value={colabSectorFilter}
+                              onChange={(e) => setColabSectorFilter(e.target.value)}
+                              className="bg-app border border-default rounded-lg p-1.5 text-xs text-secondary focus:outline-none focus:border-emerald-500 transition-colors cursor-pointer"
+                            >
+                              <option value="All">Todos os Setores</option>
+                              {colabDepartments.map(dept => (
+                                <option key={dept} value={dept}>{dept}</option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {/* Role Filter */}
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[9px] font-bold text-muted uppercase tracking-wider">Nível de Acesso</label>
+                            <select
+                              value={colabRoleFilter}
+                              onChange={(e) => setColabRoleFilter(e.target.value)}
+                              className="bg-app border border-default rounded-lg p-1.5 text-xs text-secondary focus:outline-none focus:border-emerald-500 transition-colors cursor-pointer"
+                            >
+                              <option value="All">Todos os Acessos</option>
+                              <option value="tecnico">Técnicos (TI)</option>
+                              <option value="colaborador">Colaboradores</option>
+                            </select>
+                          </div>
+
+                          {/* Connection Status Filter */}
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[9px] font-bold text-muted uppercase tracking-wider">Status</label>
+                            <select
+                              value={colabStatusFilter}
+                              onChange={(e) => setColabStatusFilter(e.target.value)}
+                              className="bg-app border border-default rounded-lg p-1.5 text-xs text-secondary focus:outline-none focus:border-emerald-500 transition-colors cursor-pointer"
+                            >
+                              <option value="All">Todos os Status</option>
+                              <option value="online">Online</option>
+                              <option value="offline">Offline</option>
+                            </select>
+                          </div>
+
+                          {/* Sorting */}
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[9px] font-bold text-muted uppercase tracking-wider">Ordenar por</label>
+                            <select
+                              value={colabSortBy}
+                              onChange={(e) => setColabSortBy(e.target.value)}
+                              className="bg-app border border-default rounded-lg p-1.5 text-xs text-secondary focus:outline-none focus:border-emerald-500 transition-colors cursor-pointer"
+                            >
+                              <option value="name">Nome (A-Z)</option>
+                              <option value="tickets_created">Mais Chamados Criados</option>
+                              <option value="tickets_resolved">Mais Chamados Resolvidos (TI)</option>
+                            </select>
+                          </div>
+
+                          {/* Reset Filters */}
+                          <div className="flex items-end">
+                            <button
+                              onClick={() => {
+                                setColabSearchTerm("");
+                                setColabSectorFilter("All");
+                                setColabRoleFilter("All");
+                                setColabStatusFilter("All");
+                                setColabSortBy("name");
+                              }}
+                              disabled={
+                                colabSearchTerm === "" &&
+                                colabSectorFilter === "All" &&
+                                colabRoleFilter === "All" &&
+                                colabStatusFilter === "All" &&
+                                colabSortBy === "name"
+                              }
+                              className="w-full h-[32px] bg-emerald-500/10 hover:bg-emerald-500/20 disabled:opacity-30 disabled:hover:bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:border-emerald-400/40 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              <Filter className="h-3.5 w-3.5" />
+                              Limpar Filtros
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="divide-y divide-neutral-900 max-h-[500px] xl:max-h-[calc(100vh-270px)] overflow-y-auto">
+                        {filteredAndSortedUsers.length === 0 ? (
+                          <div className="p-8 text-center text-muted text-xs">
+                            Nenhum colaborador ou técnico atende aos filtros aplicados.
+                          </div>
+                        ) : (
+                          filteredAndSortedUsers.map((user, index) => {
+                            const isTech = user.role === "tecnico";
+                            const isOnline = !!(user.isOnline || (currentSession && (
+                              (user.email && currentSession.email && user.email.toLowerCase() === currentSession.email.toLowerCase()) ||
+                              (user.name && currentSession.name && user.name.toLowerCase() === currentSession.name.toLowerCase())
+                            )));
+
+                            // Calculate ticket stats
+                            const uCreatedCount = tickets.filter(t => t.requesterName === user.name).length;
+                            const uActiveCount = tickets.filter(t => t.requesterName === user.name && t.status !== "Resolvido" && t.status !== "Fechado").length;
+                            const uResolvedCount = tickets.filter(t => getAssignedTechs(t.assignedTo).includes(user.name) && (t.status === "Resolvido" || t.status === "Fechado")).length;
+
+                            return (
+                              <div
+                                key={user.id || index}
+                                onClick={() => {
+                                  setSelectedTechProfile(user);
+                                  setIsTechProfileModalOpen(true);
+                                }}
+                                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-app/50 transition cursor-pointer group/tech"
+                              >
+                                <div className="flex items-center gap-3">
+                                  <div className="relative shrink-0">
+                                    <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 group-hover/tech:border-emerald-400/40 transition`}>
+                                      {user.name.split(" ").map(n => n[0]).join("").substring(0, 2).toUpperCase()}
+                                    </div>
+                                    {isOnline ? (
+                                      <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 rounded-full border-2 border-black animate-pulse" title="Ativo / Online"></span>
+                                    ) : (
+                                      <span className="absolute bottom-0 right-0 w-3 h-3 bg-surface-3 rounded-full border-2 border-black" title="Inativo"></span>
+                                    )}
+                                  </div>
+                                  <div>
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="text-xs font-bold text-primary group-hover/tech:text-emerald-400 transition-colors">{user.name}</span>
+                                      <span className={`text-[9px] px-1.5 py-0.5 rounded font-semibold bg-emerald-950/40 text-emerald-300 border border-emerald-500/20`}>
+                                        {isTech ? "TI" : "User"}
+                                      </span>
+                                      {isOnline && (
+                                        <span className="text-[8.5px] font-bold text-emerald-400 uppercase tracking-widest bg-emerald-500/10 border border-emerald-500/25 px-1 py-0.2 rounded">
+                                          Online
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex flex-col sm:flex-row sm:items-center gap-x-3 gap-y-1.5 mt-1">
+                                      <p className="text-[10px] text-secondary">{user.email}</p>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-4 text-right justify-between sm:justify-end w-full sm:w-auto">
+                                  <div className="text-left sm:text-right">
+                                    <span className="text-[10px] text-muted block">Departamento</span>
+                                    <span className="text-[11px] font-semibold text-secondary">{user.department}</span>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <div className="bg-app border border-emerald-950/20 px-2.5 py-1 rounded-lg text-[11px] font-mono flex items-center gap-1.5 text-emerald-300">
+                                      <span className="text-muted">Acesso:</span>
+                                      <span className="text-primary font-bold">{isTech ? "Técnico de TI" : "Colaborador"}</span>
+                                    </div>
+                                    <span className="text-[9px] font-bold bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/20 px-2 py-1 rounded-lg transition-all">
+                                      Ver Perfil
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
           </motion.div>
         ) : activeTab === "banco_dados" && currentSession?.role === "tecnico" ? (
           <motion.div
@@ -2345,91 +2553,14 @@ export default function App() {
           >
           
           {/* MAIN SECTION: Full width tickets grid and triage panel */}
-          <div className="transition-all duration-300 space-y-6 xl:col-span-12 min-w-0">
+          <div className="transition-all duration-300 space-y-6 xl:col-span-12">
             
-            {/* Indicadores — cards independentes (apenas equipe de TI, mesma regra anterior) */}
-            {isTechUser && activeTab !== "projetos" && (
-              <section aria-label="Indicadores da fila" className="grid grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-4">
-                <StatCard
-                  icon={ListTodo}
-                  label="Chamados ativos"
-                  value={activeTickets.length}
-                  hint="Na fila de atendimento"
-                  active={selectedStatus === "Active"}
-                  onClick={() => { setActiveTab("painel"); setSelectedStatus("Active"); setSelectedPriority("All"); setSelectedCategory("All"); setSearchTerm(""); }}
-                />
-                <StatCard
-                  icon={Hourglass}
-                  label="Aguardando"
-                  hint="Ainda sem atendimento"
-                  value={activeTickets.filter(t => t.status === "Aberto").length}
-                  tone={activeTickets.some(t => t.status === "Aberto") ? "amber" : "neutral"}
-                  active={selectedStatus === "Aberto"}
-                  onClick={() => { setActiveTab("painel"); setSelectedStatus("Aberto"); setSelectedPriority("All"); setSelectedCategory("All"); setSearchTerm(""); }}
-                />
-                <StatCard
-                  icon={Wrench}
-                  label="Em atendimento"
-                  hint="Sendo atendidos agora"
-                  value={activeTickets.filter(t => t.status === "Em Atendimento").length}
-                  tone="sky"
-                  active={selectedStatus === "Em Atendimento"}
-                  onClick={() => { setActiveTab("painel"); setSelectedStatus("Em Atendimento"); setSelectedPriority("All"); setSelectedCategory("All"); setSearchTerm(""); }}
-                />
-                <StatCard
-                  icon={Flame}
-                  label="Críticos"
-                  value={criticalTickets.length}
-                  tone={criticalTickets.length > 0 ? "rose" : "neutral"}
-                  hint="Prioridade alta ou urgente"
-                  onClick={() => {
-                    setActiveTab("painel");
-                    setSelectedStatus("Active");
-                    setSelectedPriority(activeTickets.some(t => t.priority === "Urgente") ? "Urgente" : "Alta");
-                    setSelectedCategory("All");
-                    setSearchTerm("");
-                  }}
-                />
-                <StatCard
-                  icon={AlertTriangle}
-                  label="Vencidos"
-                  value={activeTickets.filter(t => isTicketOverdue(t)).length}
-                  tone={activeTickets.some(t => isTicketOverdue(t)) ? "rose" : "neutral"}
-                  hint={`${slaMetrics.nearDue} em risco · ${slaMetrics.waitingRequester} aguardando · ${slaMetrics.reopening.currentlyReopened} reaberto(s)`}
-                />
-                <StatCard
-                  icon={CheckCircle2}
-                  label="Resolvidos"
-                  hint="Resolvidos e fechados"
-                  value={resolvedTickets.length}
-                  tone="emerald"
-                  active={selectedStatus === "Resolvido"}
-                  onClick={() => { setActiveTab("painel"); setSelectedStatus("Resolvido"); setSelectedPriority("All"); setSelectedCategory("All"); setSearchTerm(""); }}
-                />
-                <StatCard
-                  icon={Inbox}
-                  label="Todos os chamados"
-                  value={activeTickets.length + resolvedTickets.length}
-                  hint="Do mais recente ao mais antigo"
-                  active={selectedStatus === "All"}
-                  onClick={() => { setActiveTab("painel"); setSelectedStatus("All"); setSelectedPriority("All"); setSelectedCategory("All"); setSearchTerm(""); }}
-                />
-                <StatCard
-                  icon={Gauge}
-                  label="Eficiência do SLA"
-                  value={slaCompliance === null ? "—" : `${slaCompliance}%`}
-                  tone="neutral"
-                  progress={slaCompliance === null ? undefined : slaCompliance}
-                  hint={slaCompliance === null ? "Sem chamados resolvidos avaliáveis" : `${slaMetrics.resolution.met} no prazo · ${slaMetrics.resolution.breached} com atraso · ${slaMetrics.resolution.evaluated} avaliados`}
-                  onClick={() => setActiveTab("sla")}
-                />
-              </section>
-            )}
-
-            {isTechUser && activeTab === "projetos" && (
-              <div className="bg-surface border border-default rounded-xl shadow-card overflow-hidden">
-                <div className="grid grid-cols-3 divide-x divide-default">
-
+            {/* Bento Grid Analytics Widget Row - Unified Single Block (Tech/TI Only) */}
+            {isTechUser && (
+              <div className="bg-surface border border-default/80 rounded-xl shadow-sm overflow-hidden">
+                <div className="grid grid-cols-3 divide-x divide-zinc-800/80">
+                  {activeTab === "projetos" ? (
+                    <>
                       {/* Item 1: Total de Projetos */}
                       <div className="p-2.5 sm:p-3 flex flex-col justify-between">
                         <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-secondary">Total de Projetos</p>
@@ -2484,7 +2615,69 @@ export default function App() {
                           </span>
                         </div>
                       </button>
-                    
+                    </>
+                  ) : (
+                    <>
+                      {/* Item 1: Tickets em Aberto */}
+                      <button 
+                        onClick={() => {
+                          setActiveTab("painel");
+                          setSelectedStatus("Active");
+                          setSelectedPriority("All");
+                          setSelectedCategory("All");
+                          setSearchTerm("");
+                        }}
+                        className="p-2.5 sm:p-3 flex flex-col justify-between text-left transition hover:bg-surface-2/40 cursor-pointer group"
+                      >
+                        <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-secondary group-hover:text-emerald-400 transition-colors">Chamados Ativos</p>
+                        <div className="flex items-center justify-between mt-1 gap-2 w-full">
+                          <span className="text-lg sm:text-xl font-black text-primary leading-none">{activeTickets.length}</span>
+                          <span className="text-amber-400 text-[9px] font-bold bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/20 whitespace-nowrap">
+                            Aguardando TI
+                          </span>
+                        </div>
+                      </button>
+
+                      {/* Item 2: SLA compliance status */}
+                      <button 
+                        onClick={() => {
+                          setActiveTab("sla");
+                        }}
+                        className="p-2.5 sm:p-3 flex flex-col justify-between text-left transition hover:bg-surface-2/40 cursor-pointer group"
+                      >
+                        <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-secondary group-hover:text-emerald-400 transition-colors">Eficiência (SLA)</p>
+                        <div className="flex items-center justify-between mt-1 gap-2 w-full">
+                          <span className="text-lg sm:text-xl font-black text-emerald-400 leading-none">{slaCompliance}%</span>
+                          <span className="text-emerald-400 text-[9px] font-bold bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/20 whitespace-nowrap">
+                            Meta: 92%
+                          </span>
+                        </div>
+                      </button>
+
+                      {/* Item 3: Critical alerts pending */}
+                      <button 
+                        onClick={() => {
+                          setActiveTab("painel");
+                          setSelectedStatus("Active");
+                          const hasUrgent = activeTickets.some(t => t.priority === "Urgente");
+                          setSelectedPriority(hasUrgent ? "Urgente" : "Alta");
+                          setSelectedCategory("All");
+                          setSearchTerm("");
+                        }}
+                        className="p-2.5 sm:p-3 flex flex-col justify-between text-left transition hover:bg-surface-2/40 cursor-pointer group"
+                      >
+                        <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-secondary group-hover:text-rose-400 transition-colors">Casos Críticos</p>
+                        <div className="flex items-center justify-between mt-1 gap-2 w-full">
+                          <span className={`text-lg sm:text-xl font-black leading-none ${criticalTickets.length > 0 ? "text-rose-500" : "text-primary"}`}>
+                            {criticalTickets.length}
+                          </span>
+                          <span className={`text-[9px] font-bold px-2 py-0.5 rounded-md border whitespace-nowrap ${criticalTickets.length > 0 ? "bg-rose-500/10 text-rose-400 border-rose-500/20" : "bg-surface text-secondary border-default"}`}>
+                            {criticalTickets.length > 0 ? "Ação Urgente" : "Fila Limpa"}
+                          </span>
+                        </div>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -2504,19 +2697,6 @@ export default function App() {
                       <p className="text-[10px] text-secondary">Gerenciamento ágil de projetos corporativos</p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const d = new Date();
-                      d.setDate(d.getDate() + 7);
-                      setNewTicketForm((f) => ({ ...f, projectDeadline: d.toISOString().split("T")[0] }));
-                      setIsNewTicketModalOpen(true);
-                    }}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold rounded-full transition flex items-center gap-2 text-xs shadow-md cursor-pointer shrink-0"
-                  >
-                    <PlusCircle className="h-4 w-4" />
-                    <span>Novo Projeto</span>
-                  </button>
                 </div>
 
                 {/* Subtitle / Search & Filters for projects */}
@@ -2806,80 +2986,269 @@ export default function App() {
 
               </div>
             ) : (
-              <section className="bg-surface border border-default rounded-xl min-w-0 shadow-card overflow-hidden">
-                <QueueToolbar
-                  filters={{ search: searchTerm, category: selectedCategory, priority: selectedPriority, status: selectedStatus }}
-                  onSearch={setSearchTerm}
-                  onCategory={setSelectedCategory}
-                  onPriority={setSelectedPriority}
-                  onStatus={setSelectedStatus}
-                  onClear={() => {
-                    setSelectedCategory("All");
-                    setSelectedPriority("All");
-                    setSelectedStatus("Active");
-                    setSearchTerm("");
-                  }}
-                  resultCount={filteredTickets.length}
-                />
-                {loading ? (
-                  <TicketTableSkeleton />
-                ) : ticketsError && userVisibleTickets.length === 0 ? (
-                  <EmptyState
-                    icon={ServerCrash}
-                    tone="rose"
-                    title="Não foi possível carregar os chamados"
-                    description="O servidor e o banco não responderam e não há dados salvos neste dispositivo. Verifique a conexão e tente de novo."
-                    action={{ label: "Tentar novamente", icon: RefreshCw, onClick: () => fetchTickets() }}
-                  />
-                ) : filteredTickets.length === 0 ? (
-                  hasActiveFilters({ search: searchTerm, category: selectedCategory, priority: selectedPriority, status: selectedStatus }) ? (
-                    <EmptyState
-                      icon={SearchX}
-                      title="Nenhum chamado corresponde aos filtros"
-                      description="Tente outros termos ou remova algum filtro para ampliar a busca."
-                      secondaryAction={{
-                        label: "Limpar filtros",
-                        onClick: () => {
+              <div className="bg-app border border-default/80 rounded-3xl p-4 sm:p-6 shadow-2xl">
+                
+                {/* Gran7 Screenshot-style Header Section */}
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-6 border-b border-default/60 pb-5">
+                  <div>
+                    <div className="flex items-center gap-3">
+                      <h3 className="text-2xl sm:text-3xl font-display font-black text-primary tracking-tight">
+                        Fila de Chamados
+                      </h3>
+                      <span className="bg-surface text-emerald-400 font-black text-xs px-3 py-1 rounded-full border border-default flex items-center gap-1">
+                        {filteredTickets.length}
+                      </span>
+                    </div>
+                    <p className="text-xs sm:text-sm text-secondary font-medium mt-1">
+                      Gerencie e acompanhe a projeção de atendimentos e chamados semanais.
+                    </p>
+                  </div>
+
+                  {/* Rounded Pill Search & Filter Controls */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {/* Search query input pill */}
+                    <div className="relative min-w-[200px] sm:min-w-[240px] flex-1 sm:flex-initial">
+                      <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-muted">
+                        <Search className="h-4 w-4" />
+                      </span>
+                      <input
+                        type="text"
+                        placeholder="Pesquisar chamado..."
+                        value={searchTerm}
+                        onChange={(e) => setSearchTerm(e.target.value)}
+                        className="w-full bg-surface border border-default rounded-full py-2 pl-9 pr-4 text-xs text-primary placeholder-zinc-500 focus:outline-none focus:border-emerald-500/60 transition-all shadow-inner"
+                      />
+                    </div>
+
+                    {/* Category Filter Pill */}
+                    <select
+                      value={selectedCategory}
+                      onChange={(e) => setSelectedCategory(e.target.value)}
+                      className="bg-surface border border-default text-primary font-bold text-xs rounded-full py-2 px-3.5 focus:outline-none focus:border-emerald-500/60 transition-all cursor-pointer uppercase tracking-wider"
+                    >
+                      <option value="All">CATEGORIA (TODAS)</option>
+                      <option value="Hardware">HARDWARE</option>
+                      <option value="Software">SOFTWARE</option>
+                      <option value="Redes">REDES</option>
+                      <option value="Acesso">ACESSO</option>
+                      <option value="Sistemas">SISTEMAS</option>
+                    </select>
+
+                    {/* Priority Filter Pill */}
+                    <select
+                      value={selectedPriority}
+                      onChange={(e) => setSelectedPriority(e.target.value)}
+                      className="bg-surface border border-default text-primary font-bold text-xs rounded-full py-2 px-3.5 focus:outline-none focus:border-emerald-500/60 transition-all cursor-pointer uppercase tracking-wider"
+                    >
+                      <option value="All">PRIORIDADE (TODAS)</option>
+                      <option value="Baixa">BAIXA</option>
+                      <option value="Média">MÉDIA</option>
+                      <option value="Alta">ALTA</option>
+                      <option value="Urgente">URGENTE</option>
+                    </select>
+
+                    {/* Status Filter Pill */}
+                    <select
+                      value={selectedStatus}
+                      onChange={(e) => setSelectedStatus(e.target.value)}
+                      className="bg-surface border border-default text-primary font-bold text-xs rounded-full py-2 px-3.5 focus:outline-none focus:border-emerald-500/60 transition-all cursor-pointer uppercase tracking-wider"
+                    >
+                      <option value="Active">ATIVOS</option>
+                      <option value="All">TODOS OS STATUS</option>
+                      <option value="Aberto">PENDENTE</option>
+                      <option value="Em Atendimento">EM ATENDIMENTO</option>
+                      <option value="Resolvido">RESOLVIDO</option>
+                      <option value="Fechado">FECHADO</option>
+                    </select>
+
+                    {/* Clear filters pill */}
+                    {(selectedCategory !== "All" || selectedPriority !== "All" || selectedStatus !== "Active" || searchTerm) && (
+                      <button
+                        onClick={() => {
                           setSelectedCategory("All");
                           setSelectedPriority("All");
                           setSelectedStatus("Active");
                           setSearchTerm("");
-                        },
-                      }}
-                    />
+                        }}
+                        className="bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 font-bold text-xs rounded-full px-3.5 py-2 border border-emerald-500/30 transition flex items-center gap-1 cursor-pointer"
+                        title="Limpar todos os filtros"
+                      >
+                        <Filter className="h-3 w-3" />
+                        LIMPAR
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Main Interactive Gran7 Card Grid */}
+                <div className={`grid grid-cols-1 md:grid-cols-2 ${rightSidebarCollapsed ? "lg:grid-cols-3 xl:grid-cols-3 2xl:grid-cols-4" : "lg:grid-cols-2 xl:grid-cols-3"} gap-3.5 max-h-[660px] xl:max-h-[calc(100vh-220px)] overflow-y-auto pr-1`}>
+                  {loading ? (
+                    <div className="col-span-full flex flex-col items-center justify-center py-12 text-secondary gap-3">
+                      <RefreshCw className="h-7 w-7 animate-spin text-emerald-400" />
+                      <p className="text-xs font-semibold">Sincronizando banco de dados corporativo...</p>
+                    </div>
+                  ) : filteredTickets.length === 0 ? (
+                    <div className="col-span-full text-center py-12 border border-dashed border-default rounded-2xl text-muted font-mono">
+                      <p className="text-xs font-bold text-emerald-400 uppercase tracking-widest">Nenhum chamado encontrado</p>
+                      <p className="text-[11px] text-muted mt-1">Ajuste os filtros de busca ou crie um novo chamado.</p>
+                    </div>
                   ) : (
-                    <EmptyState
-                      icon={Inbox}
-                      tone="emerald"
-                      title={userVisibleTickets.length > 0 ? "Fila em dia" : "Nenhum chamado registrado"}
-                      description={
-                        userVisibleTickets.length > 0
-                          ? "Não há chamados ativos no momento. Use a aba Resolvidos para consultar o histórico."
-                          : "Quando um chamado for aberto, ele aparecerá aqui."
+                    filteredTickets.map((ticket) => {
+                      const isSelected = ticket.id === selectedTicketId;
+                      const commentsCount = ticket.comments.filter(c => c.authorRole !== "system").length;
+                      
+                      const createdDateFormatted = new Date(ticket.createdAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
+                      const createdTimeFormatted = new Date(ticket.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+
+                      let deadlineFormatted = "--";
+                      if (ticket.projectDeadline) {
+                        try {
+                          const [y, m, d] = ticket.projectDeadline.split("-");
+                          deadlineFormatted = `${d}/${m}`;
+                        } catch (e) {
+                          deadlineFormatted = ticket.projectDeadline;
+                        }
+                      } else {
+                        deadlineFormatted = "SLA 24h";
                       }
-                      action={{
-                        label: "Novo chamado",
-                        icon: PlusCircle,
-                        onClick: () => {
-                          setNewTicketForm((f) => ({ ...f, projectDeadline: "" }));
-                          setIsNewTicketModalOpen(true);
-                        },
-                      }}
-                    />
-                  )
-                ) : (
-                  <TicketTable
-                    tickets={filteredTickets}
-                    selectedId={selectedTicketId}
-                    pressedId={pressedTicketId}
-                    getDueAt={(t) => resolutionDueAt(t, nowMs)}
-                    isReopened={(t) => engineIsReopened(t, nowMs)}
-                    onSelect={openTicket}
-                    getSlaLabel={(t) => getSlaEscalation(t).label}
-                    getAssignees={getAssignedTechs}
-                  />
-                )}
-              </section>
+
+                      const assignedTechsList = getAssignedTechs(ticket.assignedTo);
+                      const mainTech = assignedTechsList[0] || "Sem Técnico";
+                      const slaEscalation = getSlaEscalation(ticket);
+
+                      return (
+                        <div
+                          id={`ticket-card-${ticket.id}`}
+                          key={ticket.id}
+                          onClick={() => setSelectedTicketId(ticket.id)}
+                          className={`bg-surface hover:bg-surface-2 border border-default/80 hover:border-default rounded-2xl p-3.5 sm:p-4 shadow-lg transition-all duration-200 flex flex-col justify-between group cursor-pointer ${
+                            isSelected ? "ring-2 ring-emerald-500/50 bg-surface-2 border-emerald-500/40" : ""
+                          }`}
+                        >
+                          <div>
+                            {/* Card Top Row: Badges on left, Ticket ID on right */}
+                            <div className="flex items-start justify-between gap-2 mb-2">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {/* Status Badge */}
+                                <span className={`text-[9px] sm:text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full flex items-center gap-1 ${
+                                  ticket.status === "Aberto" ? "bg-amber-500/10 text-amber-400 border border-amber-500/30" :
+                                  ticket.status === "Em Atendimento" ? "bg-sky-500/10 text-sky-400 border border-sky-500/30" :
+                                  ticket.status === "Resolvido" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/30" :
+                                  "bg-surface-2/80 text-secondary border border-default"
+                                }`}>
+                                  <Clock className="h-2.5 w-2.5" />
+                                  {ticket.status === "Aberto" ? "PENDENTE" : ticket.status.toUpperCase()}
+                                </span>
+
+                                {/* Priority Badge */}
+                                <span className={`text-[9px] sm:text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full flex items-center gap-1 ${
+                                  ticket.priority === "Urgente" ? "bg-rose-500/10 text-rose-400 border border-rose-500/30" :
+                                  ticket.priority === "Alta" ? "bg-amber-500/10 text-amber-400 border border-amber-500/30" :
+                                  "bg-surface-2/80 text-secondary border border-default"
+                                }`}>
+                                  <AlertCircle className="h-2.5 w-2.5" />
+                                  {ticket.priority.toUpperCase()}
+                                </span>
+                              </div>
+
+                              {/* Ticket Order Number */}
+                              <div className="text-right shrink-0">
+                                <span className="text-[8px] font-black text-muted uppercase tracking-widest block leading-none">CHAMADO</span>
+                                <span className="text-xs sm:text-sm font-extrabold text-primary font-mono tracking-tight leading-tight block mt-0.5">#{ticket.id}</span>
+                              </div>
+                            </div>
+
+                            {/* Requester & Dept Sublabel */}
+                            <span className="text-[8px] font-extrabold uppercase tracking-widest text-muted block mb-0.5">
+                              SOLICITANTE & DEPARTAMENTO
+                            </span>
+
+                            {/* Main Title */}
+                            <h4 className="text-xs sm:text-sm font-extrabold text-primary tracking-tight leading-snug line-clamp-1 group-hover:text-emerald-400 transition-colors" title={ticket.title}>
+                              {ticket.title}
+                            </h4>
+
+                            {/* Location / Subtext Tag */}
+                            <div className="flex items-center gap-1 text-[11px] font-medium text-secondary mt-1">
+                              <Users className="h-3 w-3 text-emerald-400 shrink-0" />
+                              <span className="truncate">{ticket.requesterName}</span>
+                              <span className="text-muted">•</span>
+                              <span className="text-secondary truncate">{ticket.requesterDepartment}</span>
+                            </div>
+
+                            {/* Inner Details Content Box */}
+                            <div className="bg-app/80 border border-default/60 rounded-xl p-2.5 mt-2 space-y-1">
+                              <div className="flex items-center justify-between text-[8px] font-bold text-muted uppercase tracking-wider">
+                                <span className="flex items-center gap-1">
+                                  <FileText className="h-2.5 w-2.5 text-emerald-400" />
+                                  DETALHES DO ATENDIMENTO
+                                </span>
+                                <span className="bg-surface px-1.5 py-0.5 rounded text-[8px] text-secondary font-bold">
+                                  {ticket.category}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-secondary line-clamp-2 leading-tight">
+                                {ticket.description || "Nenhuma descrição detalhada fornecida para este chamado."}
+                              </p>
+                            </div>
+
+                            {/* Bottom Mini Stats Grid (3 boxes like screenshot) */}
+                            <div className="grid grid-cols-3 gap-1.5 mt-2">
+                              <div className="bg-app/90 border border-default/80 rounded-lg p-1.5 sm:p-2 text-left">
+                                <span className="text-[8px] font-extrabold text-muted uppercase tracking-wider block">STATUS SLA</span>
+                                <span className={`text-[10px] sm:text-[11px] font-black block mt-0.5 truncate ${slaEscalation.textClass}`}>
+                                  {slaEscalation.label}
+                                </span>
+                              </div>
+                              <div className="bg-app/90 border border-default/80 rounded-lg p-1.5 sm:p-2 text-left">
+                                <span className="text-[8px] font-extrabold text-muted uppercase tracking-wider block">DATA INICIAL</span>
+                                <span className="text-[10px] sm:text-[11px] font-bold text-primary block mt-0.5 truncate">
+                                  {createdDateFormatted}
+                                </span>
+                              </div>
+                              <div className="bg-app/90 border border-default/80 rounded-lg p-1.5 sm:p-2 text-left">
+                                <span className="text-[8px] font-extrabold text-muted uppercase tracking-wider block">LIM. ENTREGA</span>
+                                <span className="text-[10px] sm:text-[11px] font-bold text-primary block mt-0.5 truncate">
+                                  {deadlineFormatted}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Bottom Row: Assignee + Action Buttons */}
+                          <div className="flex items-center justify-between border-t border-default/80 pt-2.5 mt-2.5">
+                            {/* Tech Assignee & Time */}
+                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-secondary">
+                              <div className="w-5 h-5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 flex items-center justify-center font-bold text-[9px]">
+                                <UserIcon className="h-2.5 w-2.5" />
+                              </div>
+                              <span className="text-secondary font-bold truncate max-w-[80px] sm:max-w-[110px]">{mainTech}</span>
+                              <span className="text-muted">•</span>
+                              <span className="text-muted text-[10px] font-mono">{createdTimeFormatted}</span>
+                            </div>
+
+                            {/* Right Action Button */}
+                            <div className="text-right">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedTicketId(ticket.id);
+                                }}
+                                className="bg-emerald-700 hover:bg-emerald-600 active:bg-emerald-800 text-white font-extrabold rounded-lg text-[10px] sm:text-[11px] px-2.5 py-1 cursor-pointer shadow-md transition-all flex items-center gap-1"
+                              >
+                                <Eye className="h-3 w-3" />
+                                <span>VER DETALHES</span>
+                              </button>
+                            </div>
+                          </div>
+
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+              </div>
             )}
 
           </div>
@@ -3864,12 +4233,647 @@ export default function App() {
         </AnimatePresence>
 
       </main>
-      </motion.div>
-      )}
-      </AnimatePresence>
-      </AppLayout>
 
-      {expandOrigin && <TicketExpandOverlay origin={expandOrigin} onDone={() => setExpandOrigin(null)} />}
+      {/* Modal: Detalhes do Chamado & Chat Tela Cheia */}
+      {selectedTicket && (
+        <div 
+          onClick={() => setSelectedTicketId(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-app/80 backdrop-blur-md p-2 sm:p-4 md:p-6 cursor-pointer animate-in fade-in duration-200"
+        >
+          <div 
+            onClick={(e) => e.stopPropagation()}
+            className="bg-app border border-default/80 w-full max-w-5xl rounded-2xl overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150 flex flex-col max-h-[92vh] cursor-default my-auto relative"
+          >
+            {/* Modal Header */}
+            <div className="p-4 sm:p-5 border-b border-default/80 flex items-center justify-between bg-surface flex-wrap gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/10 flex items-center justify-center border border-emerald-500/20 shrink-0">
+                  <MessageSquare className="h-5 w-5 text-emerald-400" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[10px] font-extrabold text-emerald-400 uppercase tracking-widest bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
+                      Chamado #{selectedTicket.id}
+                    </span>
+                    <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
+                      selectedTicket.priority === "Urgente" ? "bg-rose-500/10 text-rose-400 border-rose-500/20" :
+                      selectedTicket.priority === "Alta" ? "bg-amber-500/10 text-amber-400 border-amber-500/20" :
+                      "bg-surface-2 text-secondary border-default"
+                    }`}>
+                      Prioridade {selectedTicket.priority}
+                    </span>
+                    <span className="text-[10px] font-semibold text-secondary bg-surface px-2 py-0.5 rounded border border-default">
+                      {selectedTicket.category}
+                    </span>
+                  </div>
+                  <h3 className="font-display font-black text-primary text-base sm:text-lg truncate mt-0.5">
+                    {selectedTicket.title}
+                  </h3>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                {/* Status indicator / selector */}
+                {currentSession.role === "tecnico" ? (
+                  <select
+                    value={selectedTicket.status}
+                    onChange={(e) => handleUpdateTicketMeta(selectedTicket.id, { status: e.target.value as Ticket["status"] })}
+                    disabled={isAssignedToOther}
+                    className={`bg-surface border border-default text-xs font-bold rounded-xl px-3 py-1.5 focus:outline-none transition cursor-pointer ${
+                      selectedTicket.status === "Aberto" ? "text-amber-400 border-amber-500/30" :
+                      selectedTicket.status === "Em Atendimento" ? "text-sky-400 border-sky-500/30" :
+                      selectedTicket.status === "Resolvido" ? "text-emerald-400 border-emerald-500/30" :
+                      "text-secondary border-default"
+                    } ${isAssignedToOther ? "opacity-50 cursor-not-allowed" : ""}`}
+                  >
+                    <option value="Aberto" className="bg-surface text-amber-400 font-bold">Aberto</option>
+                    <option value="Em Atendimento" className="bg-surface text-sky-400 font-bold">Em Atendimento</option>
+                    <option value="Resolvido" className="bg-surface text-emerald-400 font-bold">Resolvido</option>
+                    <option value="Fechado" className="bg-surface text-secondary font-bold">Fechado</option>
+                  </select>
+                ) : (
+                  <span className={`text-xs font-bold uppercase tracking-wider px-3 py-1.5 rounded-xl border ${
+                    selectedTicket.status === "Aberto" ? "text-amber-400 bg-amber-500/10 border-amber-500/20" :
+                    selectedTicket.status === "Em Atendimento" ? "text-sky-400 bg-sky-500/10 border-sky-500/20" :
+                    selectedTicket.status === "Resolvido" ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/20" :
+                    "text-secondary bg-surface border-default"
+                  }`}>
+                    {selectedTicket.status}
+                  </span>
+                )}
+
+                <button
+                  onClick={() => setSelectedTicketId(null)}
+                  className="p-1.5 rounded-xl bg-surface hover:bg-surface-2 text-secondary hover:text-primary transition cursor-pointer border border-default flex items-center justify-center"
+                  title="Fechar (Esc)"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Body: Split Grid View */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-zinc-800/80">
+              
+              {/* LEFT COLUMN (Informações e Atendimento) */}
+              <div className="lg:col-span-6 p-4 sm:p-5 lg:overflow-y-auto space-y-4 max-h-[50vh] lg:max-h-none scrollbar-thin scrollbar-thumb-zinc-800">
+                {/* Requester overview */}
+                <div className="p-3 bg-surface/60 rounded-xl border border-default/80 text-xs space-y-2">
+                  <div className="flex justify-between items-center">
+                    <span className="text-secondary font-medium">Solicitado por:</span>
+                    <strong className="text-primary font-bold">{selectedTicket.requesterName}</strong>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-secondary font-medium">Departamento:</span>
+                    <span className="text-secondary font-medium">{selectedTicket.requesterDepartment}</span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-secondary font-medium">Data de Abertura:</span>
+                    <span className="text-secondary">
+                      {new Date(selectedTicket.createdAt).toLocaleDateString("pt-BR")} às {new Date(selectedTicket.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-secondary font-medium">SLA Limite:</span>
+                    <span className="text-rose-400 font-bold">
+                      {new Date(selectedTicket.slaLimit).toLocaleDateString("pt-BR")} {new Date(selectedTicket.slaLimit).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  </div>
+                  {selectedTicket.projectDeadline && (
+                    <div className="flex justify-between items-center border-t border-default/60 pt-1.5">
+                      <span className="text-secondary font-medium flex items-center gap-1">
+                        <Calendar className="h-3 w-3 text-emerald-400" />
+                        Limite do Projeto:
+                      </span>
+                      <span className="text-emerald-400 font-bold bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20 text-[11px]">
+                        {(() => {
+                          try {
+                            const [year, month, day] = selectedTicket.projectDeadline.split("-");
+                            if (year && month && day) return `${day}/${month}/${year}`;
+                            return selectedTicket.projectDeadline;
+                          } catch (e) {
+                            return selectedTicket.projectDeadline;
+                          }
+                        })()}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* AI Intelligent Triage Bento Block */}
+                {selectedTicket.aiCategory && (
+                  <div className="p-3.5 bg-emerald-500/5 rounded-xl border border-emerald-500/15 space-y-2.5">
+                    <div className="flex items-center justify-between border-b border-emerald-500/15 pb-2">
+                      <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
+                        <Sparkles className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
+                        Triagem Inteligente (IA)
+                      </span>
+                      {selectedTicket.screenshot && (
+                        <span className="text-[9px] bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 px-1.5 py-0.5 rounded-full font-semibold flex items-center gap-1">
+                          <Camera className="h-2.5 w-2.5" /> Print Analisado
+                        </span>
+                      )}
+                    </div>
+                    
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div className="bg-app/50 p-2 rounded-lg border border-default">
+                        <span className="text-muted block text-[9px] uppercase tracking-wider">Categoria IA</span>
+                        <span className="text-emerald-400 font-bold">{selectedTicket.aiCategory}</span>
+                      </div>
+                      <div className="bg-app/50 p-2 rounded-lg border border-default">
+                        <span className="text-muted block text-[9px] uppercase tracking-wider">Prioridade IA</span>
+                        <span className={`font-bold ${
+                          selectedTicket.aiPriority === "Urgente" ? "text-rose-400" :
+                          selectedTicket.aiPriority === "Alta" ? "text-amber-400" :
+                          selectedTicket.aiPriority === "Média" ? "text-emerald-400" : "text-secondary"
+                        }`}>{selectedTicket.aiPriority}</span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-bold text-secondary uppercase tracking-wider block">Diagnóstico</span>
+                      <p className="text-secondary text-xs leading-relaxed whitespace-pre-line italic bg-app/30 p-2 rounded-lg border border-default/50">
+                        "{selectedTicket.aiReasoning}"
+                      </p>
+                    </div>
+
+                    {selectedTicket.aiSuggestions && (
+                      <div className="space-y-1 pt-1 border-t border-emerald-500/15">
+                        <span className="text-[10px] font-bold text-secondary uppercase tracking-wider block">Soluções Recomendadas</span>
+                        <div className="text-secondary text-xs leading-relaxed space-y-1 bg-app/40 p-2.5 rounded-lg border border-default">
+                          {selectedTicket.aiSuggestions.split("\n").map((line, index) => (
+                            <div key={index} className="flex gap-2 items-start">
+                              <span className="text-emerald-400 font-bold select-none">•</span>
+                              <span>{line.replace(/^\d+[\.\-\s]+/, "")}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Problem Description */}
+                <div className="space-y-1.5">
+                  <span className="text-[10px] font-bold text-secondary uppercase tracking-wider block">Descrição do Problema</span>
+                  <div className="bg-app p-3.5 rounded-xl border border-default/80 text-xs text-primary leading-relaxed whitespace-pre-line">
+                    {selectedTicket.description}
+                  </div>
+                </div>
+
+                {/* Attached files and screenshots */}
+                {((selectedTicket.attachments && selectedTicket.attachments.length > 0) || selectedTicket.screenshot) && (
+                  <div className="space-y-2">
+                    <span className="text-[10px] font-bold text-secondary uppercase tracking-wider flex items-center gap-1.5">
+                      <Paperclip className="h-3.5 w-3.5 text-emerald-400" />
+                      Anexos do Chamado
+                    </span>
+                    <div className="bg-surface/40 p-3 rounded-xl border border-default/80 space-y-2">
+                      {selectedTicket.attachments && selectedTicket.attachments.length > 0 ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {selectedTicket.attachments.map((file, idx) => {
+                            const isImage = file.type.startsWith("image/");
+                            const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+                            
+                            return (
+                              <div key={idx} className="flex flex-col p-2 rounded-xl bg-app/60 border border-default hover:border-default transition justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  {isImage ? (
+                                    <div className="w-10 h-10 rounded-lg overflow-hidden border border-default flex-shrink-0 bg-app flex items-center justify-center">
+                                      <img src={file.url} alt={file.name} className="w-full h-full object-cover" />
+                                    </div>
+                                  ) : (
+                                    <div className={`w-10 h-10 rounded-lg flex-shrink-0 flex items-center justify-center bg-app border border-default ${isPdf ? "text-red-400" : "text-emerald-400"}`}>
+                                      <FileText className="h-5 w-5" />
+                                    </div>
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-semibold text-primary truncate" title={file.name}>
+                                      {file.name}
+                                    </p>
+                                    <p className="text-[9px] text-muted uppercase font-mono tracking-wider">
+                                      {isPdf ? "Documento PDF" : isImage ? "Imagem" : "Arquivo"}
+                                    </p>
+                                  </div>
+                                </div>
+                                
+                                <div className="flex items-center gap-2">
+                                  {isImage ? (
+                                    <button
+                                      onClick={() => setPreviewImage(file.url)}
+                                      className="flex-1 py-1 px-2 bg-surface hover:bg-surface-2 border border-default/80 rounded-lg text-[10px] font-bold text-secondary hover:text-emerald-400 flex items-center justify-center gap-1 transition cursor-pointer"
+                                    >
+                                      <Eye className="h-3 w-3" /> Visualizar
+                                    </button>
+                                  ) : (
+                                    <a
+                                      href={file.url}
+                                      download={file.name}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="flex-1 py-1 px-2 bg-surface hover:bg-surface-2 border border-default/80 rounded-lg text-[10px] font-bold text-secondary hover:text-emerald-400 flex items-center justify-center gap-1 transition text-center"
+                                    >
+                                      <Upload className="h-3 w-3 rotate-180" /> Abrir / Baixar
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center">
+                          <button 
+                            onClick={() => setPreviewImage(selectedTicket.screenshot || null)} 
+                            className="relative block rounded-lg overflow-hidden border border-default group cursor-zoom-in max-w-full text-left"
+                            title="Clique para abrir em tela cheia"
+                          >
+                            <img 
+                              src={selectedTicket.screenshot} 
+                              alt="Print do chamado" 
+                              className="max-h-52 object-contain rounded-lg group-hover:scale-[1.015] transition-all duration-200" 
+                            />
+                            <div className="absolute inset-0 bg-app/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                              <span className="bg-app/95 text-primary text-[10px] font-bold px-2.5 py-1.5 rounded-xl border border-default shadow-xl flex items-center gap-1">
+                                <Eye className="h-3.5 w-3.5 text-emerald-400" /> Ver Imagem Completa
+                              </span>
+                            </div>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Technician Controls (When role === tecnico or ti) */}
+                {isTechUser && (
+                  <div className="p-3.5 bg-app rounded-xl border border-default space-y-3">
+                    <span className="text-[10px] font-bold text-secondary uppercase tracking-wider block">Painel do Técnico (Atendimento)</span>
+
+                    {isAssignedToOther && (
+                      <div className="p-2 bg-amber-500/5 border border-amber-500/15 rounded-lg text-[10px] text-amber-400 leading-normal font-medium flex items-center gap-2">
+                        <span>⚠️ Atribuído a <strong>{selectedTicket.assignedTo}</strong>. Apenas os responsáveis podem alterar ou finalizar.</span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      {/* Assign tech button / list */}
+                      <div className="space-y-1.5 col-span-2 md:col-span-1">
+                        <label className="text-secondary block text-[10px] font-bold uppercase tracking-wider">Técnicos Atribuídos</label>
+                        {(() => {
+                          const assignedTechs = getAssignedTechs(selectedTicket.assignedTo);
+                          const firstTech = getFirstAssignedTech(selectedTicket);
+                          const canManageAssignments = assignedTechs.length === 0 || (currentSession && currentSession.name === firstTech);
+
+                          if (assignedTechs.length === 0) {
+                            return (
+                              <button
+                                onClick={() => handleUpdateTicketMeta(selectedTicket.id, { assignedTo: currentSession.name })}
+                                className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 border border-emerald-400/20 shadow-md text-xs transition-all uppercase tracking-wider cursor-pointer"
+                              >
+                                <UserPlus className="h-4 w-4 shrink-0" />
+                                Assumir Chamado
+                              </button>
+                            );
+                          }
+
+                          return (
+                            <div className="bg-surface p-2 rounded-xl border border-default max-h-36 overflow-y-auto space-y-1">
+                              {users
+                                .filter(u => u.role === "tecnico")
+                                .map(tech => {
+                                  const isAssigned = getAssignedTechs(selectedTicket.assignedTo).includes(tech.name);
+                                  return (
+                                    <div 
+                                      key={tech.id} 
+                                      onClick={() => {
+                                        if (!canManageAssignments) return;
+                                        const currentTechs = getAssignedTechs(selectedTicket.assignedTo);
+                                        let updatedTechs: string[];
+                                        if (currentTechs.includes(tech.name)) {
+                                          updatedTechs = currentTechs.filter(name => name !== tech.name);
+                                        } else {
+                                          updatedTechs = [...currentTechs, tech.name];
+                                        }
+                                        const assignedStr = updatedTechs.length > 0 ? updatedTechs.join(", ") : null;
+                                        handleUpdateTicketMeta(selectedTicket.id, { assignedTo: assignedStr });
+                                      }}
+                                      className={`flex items-center justify-between p-1.5 rounded-lg border text-left ${
+                                        isAssigned ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300" : "bg-app border-default text-secondary"
+                                      } ${!canManageAssignments ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}
+                                    >
+                                      <span className="text-[11px] font-semibold truncate">{tech.name}</span>
+                                      {isAssigned && <Check className="h-3 w-3 text-emerald-400 shrink-0" />}
+                                    </div>
+                                  );
+                                })}
+                            </div>
+                          );
+                        })()}
+                      </div>
+
+                      {/* Operational priority selector */}
+                      <div className="space-y-1.5 col-span-2 md:col-span-1">
+                        <label className="text-secondary block text-[10px] font-bold uppercase tracking-wider">Prioridade</label>
+                        <select
+                          value={selectedTicket.priority}
+                          onChange={(e) => handleUpdateTicketMeta(selectedTicket.id, { priority: e.target.value as Ticket["priority"] })}
+                          disabled={isAssignedToOther}
+                          className={`w-full bg-surface border border-default rounded-xl py-2 px-2.5 text-xs text-primary focus:outline-none focus:border-emerald-500 cursor-pointer ${isAssignedToOther ? "opacity-40 cursor-not-allowed" : ""}`}
+                        >
+                          <option value="Baixa">Baixa</option>
+                          <option value="Média">Média</option>
+                          <option value="Alta">Alta</option>
+                          <option value="Urgente">Urgente</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Actions: Finish / Reopen */}
+                    <div className="pt-2 border-t border-default flex gap-2">
+                      {selectedTicket.status !== "Resolvido" && selectedTicket.status !== "Fechado" ? (
+                        <button
+                          onClick={() => {
+                            if (isAssignedToOther) {
+                              alert(`Este chamado está atribuído a ${selectedTicket.assignedTo}.`);
+                              return;
+                            }
+                            handleUpdateTicketMeta(selectedTicket.id, { status: "Resolvido" });
+                          }}
+                          disabled={isAssignedToOther}
+                          className={`flex-1 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm ${isAssignedToOther ? "opacity-40 cursor-not-allowed" : ""}`}
+                          title={isAssignedToOther ? `Apenas ${selectedTicket.assignedTo} pode finalizar este chamado` : ""}
+                        >
+                          <CheckCircle className="h-4 w-4" />
+                          Finalizar Chamado
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => {
+                            if (isAssignedToOther) {
+                              alert(`Este chamado está atribuído a ${selectedTicket.assignedTo}.`);
+                              return;
+                            }
+                            handleUpdateTicketMeta(selectedTicket.id, { status: "Aberto" });
+                          }}
+                          disabled={isAssignedToOther}
+                          className={`flex-1 py-2 bg-surface hover:bg-surface-2 text-primary font-bold rounded-xl text-xs border border-default transition flex items-center justify-center gap-1.5 cursor-pointer ${isAssignedToOther ? "opacity-40 cursor-not-allowed" : ""}`}
+                          title={isAssignedToOther ? `Apenas ${selectedTicket.assignedTo} pode reabrir este chamado` : ""}
+                        >
+                          <RefreshCw className="h-4 w-4 text-emerald-400" />
+                          Reabrir Chamado
+                        </button>
+                      )}
+
+                      {/* Excluir Chamado */}
+                      {getAssignedTechs(selectedTicket.assignedTo).includes(currentSession.name) && (
+                        isConfirmingDeleteTicket === selectedTicket.id ? (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTicket(selectedTicket.id)}
+                            className="px-3 py-2 bg-rose-600 hover:bg-rose-500 text-primary font-bold rounded-xl text-xs transition cursor-pointer"
+                          >
+                            Confirmar?
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setIsConfirmingDeleteTicket(selectedTicket.id)}
+                            className="p-2 bg-surface hover:bg-rose-950/20 text-rose-400 border border-default hover:border-rose-900/30 rounded-xl transition cursor-pointer"
+                            title="Excluir Chamado"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* RIGHT COLUMN (Chat e Histórico de Comunicação) */}
+              <div className="lg:col-span-6 flex flex-col h-full bg-app p-4 sm:p-5">
+                
+                {/* Chat Header */}
+                <div className="pb-3 border-b border-default/80 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <MessageSquare className="h-4 w-4 text-emerald-400" />
+                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-primary">Chat do Chamado & Discussão</h4>
+                    <span className="text-[10px] bg-emerald-500/10 text-emerald-400 font-bold px-2 py-0.5 rounded-full border border-emerald-500/20">
+                      {selectedTicket.comments.filter(c => c.authorRole !== "ai").length} msg
+                    </span>
+                  </div>
+
+                  {/* Desktop OS Notification trigger */}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (desktopNotificationPermission === "granted") {
+                        testDesktopNotification();
+                      } else {
+                        const res = await requestDesktopNotificationPermission();
+                        if (res === "granted") testDesktopNotification();
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 transition cursor-pointer ${
+                      desktopNotificationPermission === "granted"
+                        ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/20 hover:bg-emerald-500/20"
+                        : "bg-surface text-secondary border-default hover:text-primary"
+                    }`}
+                    title="Alertas Pop-up do Sistema Operacional"
+                  >
+                    <Bell className="h-3 w-3 text-emerald-400" />
+                    <span>{desktopNotificationPermission === "granted" ? "Alertas Ativos" : "Ativar Pop-up"}</span>
+                  </button>
+                </div>
+
+                {/* Messages Feed Area */}
+                <div className="flex-1 overflow-y-auto space-y-3 my-3 pr-1 scrollbar-thin scrollbar-thumb-zinc-800 min-h-[220px] max-h-[350px] lg:max-h-none">
+                  {selectedTicket.comments
+                    .filter((comment) => comment.authorRole !== "ai")
+                    .map((comment) => {
+                      const isSystem = comment.authorRole === "system";
+                      const isTechnical = comment.authorRole === "tecnico";
+                      const isCurrentUser = currentSession && comment.authorName === currentSession.name;
+
+                      if (isSystem) {
+                        return (
+                          <div key={comment.id} className="p-2 rounded-lg bg-app/40 text-muted border border-subtle text-center text-[10px] italic font-mono">
+                            {comment.content}
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={comment.id}
+                          className={`flex flex-col ${isCurrentUser ? "items-end" : "items-start"}`}
+                        >
+                          <div className={`max-w-[85%] p-3 rounded-2xl border text-xs leading-relaxed shadow-sm ${
+                            isCurrentUser
+                              ? "bg-emerald-600/15 border-emerald-500/30 text-primary rounded-br-xs"
+                              : isTechnical
+                              ? "bg-surface border-default text-primary rounded-bl-xs"
+                              : "bg-app border-default text-primary rounded-bl-xs"
+                          }`}>
+                            <div className="flex items-center justify-between gap-3 mb-1 text-[10px]">
+                              <span className="font-bold text-emerald-400 flex items-center gap-1">
+                                {comment.authorName}
+                                <span className="text-[9px] font-normal text-muted">
+                                  ({comment.authorRole === "tecnico" ? "Suporte" : "Solicitante"})
+                                </span>
+                              </span>
+                              <span className="text-muted text-[9px]">
+                                {new Date(comment.timestamp).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+                              </span>
+                            </div>
+
+                            <p className="whitespace-pre-line text-xs">{comment.content}</p>
+
+                            {comment.attachmentUrl && (
+                              <div className="mt-2 p-2 bg-app/60 rounded-xl border border-default/80 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                                {comment.attachmentUrl.startsWith("data:image/") ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewImage(comment.attachmentUrl || null)}
+                                    className="relative h-12 w-12 rounded-lg overflow-hidden border border-default flex-shrink-0 cursor-zoom-in text-left"
+                                    title="Clique para ver em tela cheia"
+                                  >
+                                    <img src={comment.attachmentUrl} alt="Anexo" className="h-full w-full object-cover" />
+                                  </button>
+                                ) : (
+                                  <div className="h-10 w-10 rounded-lg bg-surface border border-default flex items-center justify-center text-emerald-400 flex-shrink-0">
+                                    <FileText className="h-5 w-5" />
+                                  </div>
+                                )}
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-[10px] font-bold text-secondary truncate">{comment.attachmentName || "Anexo"}</p>
+                                  <a
+                                    href={comment.attachmentUrl}
+                                    download={comment.attachmentName || "anexo.png"}
+                                    className="text-[9px] text-emerald-400 font-bold uppercase tracking-wider inline-flex items-center gap-1 mt-0.5 cursor-pointer"
+                                  >
+                                    Baixar
+                                  </a>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+
+                {/* Input form */}
+                <div className="pt-2 border-t border-default/80 flex flex-col">
+                  {commentAttachment && (
+                    <div className="mb-2 px-3 py-1.5 bg-surface border border-default rounded-xl flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {commentAttachment.startsWith("data:image/") ? (
+                          <img src={commentAttachment} alt="Preview" className="h-7 w-7 rounded object-cover border border-default" />
+                        ) : (
+                          <FileText className="h-4 w-4 text-emerald-400" />
+                        )}
+                        <span className="text-[10px] font-bold text-secondary truncate">{commentAttachmentName}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCommentAttachment(null);
+                          setCommentAttachmentName("");
+                        }}
+                        className="text-secondary hover:text-primary p-1"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleAddComment} className="flex gap-2 items-center">
+                    <input
+                      type="file"
+                      id="comment-file-input-modal"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) {
+                          if (file.type.startsWith("image/")) {
+                            compressImage(file)
+                              .then((compressedUrl) => {
+                                setCommentAttachment(compressedUrl);
+                                setCommentAttachmentName(file.name);
+                              })
+                              .catch(() => {
+                                const reader = new FileReader();
+                                reader.onloadend = () => {
+                                  setCommentAttachment(reader.result as string);
+                                  setCommentAttachmentName(file.name);
+                                };
+                                reader.readAsDataURL(file);
+                              });
+                          } else {
+                            const reader = new FileReader();
+                            reader.onloadend = () => {
+                              setCommentAttachment(reader.result as string);
+                              setCommentAttachmentName(file.name);
+                            };
+                            reader.readAsDataURL(file);
+                          }
+                        }
+                        e.target.value = "";
+                      }}
+                    />
+                    <label
+                      htmlFor="comment-file-input-modal"
+                      className="p-2.5 bg-surface hover:bg-surface-2 border border-default text-secondary hover:text-primary rounded-xl transition cursor-pointer flex items-center justify-center flex-shrink-0"
+                      title="Anexar imagem ou documento"
+                    >
+                      <Paperclip className="h-4 w-4" />
+                    </label>
+
+                    <input
+                      type="text"
+                      value={newCommentText}
+                      onChange={(e) => setNewCommentText(e.target.value)}
+                      onPaste={(e) => {
+                        const item = e.clipboardData?.items?.[0];
+                        if (item && item.type.startsWith("image/")) {
+                          const file = item.getAsFile();
+                          if (file) {
+                            compressImage(file)
+                              .then((compressedUrl) => {
+                                setCommentAttachment(compressedUrl);
+                                setCommentAttachmentName(file.name || "imagem_colada.png");
+                              })
+                              .catch(() => {
+                                const reader = new FileReader();
+                                reader.onloadend = () => {
+                                  setCommentAttachment(reader.result as string);
+                                  setCommentAttachmentName(file.name || "imagem_colada.png");
+                                };
+                                reader.readAsDataURL(file);
+                              });
+                          }
+                        }
+                      }}
+                      placeholder={commentAttachment ? "Comentário opcional..." : "Digite uma mensagem ou cole um print..."}
+                      className="flex-1 bg-surface border border-default text-xs rounded-xl px-3 py-2.5 text-primary placeholder-zinc-500 focus:outline-none focus:border-emerald-500 transition-all"
+                    />
+                    <button
+                      type="submit"
+                      className="bg-emerald-500 hover:bg-emerald-400 text-black p-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center cursor-pointer flex-shrink-0"
+                    >
+                      <Send className="h-4 w-4" />
+                    </button>
+                  </form>
+                </div>
+
+              </div>
+
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal: My Tickets History */}
       {isMyTicketsModalOpen && currentSession && (
@@ -4134,13 +5138,8 @@ export default function App() {
       )}
 
       {/* Modal: Perfil Completo do Usuário */}
-      <AnimatePresence>
       {isTechProfileModalOpen && selectedTechProfile && (() => {
-        // Técnico = nível de acesso Técnico (mesmo critério da tabela). Antes bastava o setor conter "ti", o que tratava
-        // colaboradores de setores como "TI" ou "Logística" como técnicos.
-        const userIsTech = selectedTechProfile.role === "tecnico" || (selectedTechProfile.role as string) === "ti";
-        // "Métricas" só existe para técnico; se o estado guardou essa aba de outro perfil, cai em "Visão geral".
-        const profileTab = profileModalTab === "metrics" && !userIsTech ? "overview" : profileModalTab;
+        const userIsTech = selectedTechProfile.role === "tecnico" || (selectedTechProfile.role as string) === "ti" || selectedTechProfile.department?.toLowerCase().includes("ti");
         const isCurrentSessionUser = currentSession && (selectedTechProfile.name === currentSession.name || selectedTechProfile.email === currentSession.email);
 
         // Tickets
@@ -4154,16 +5153,30 @@ export default function App() {
         const projectTicketsCount = allUserTickets.filter(t => !!t.projectDeadline).length;
 
         // Technician SLA metrics
-        const techSlaPct = profileTechSla?.pct ?? null;
-        const techSlaSub = profileTechSla && profileTechSla.resolved > 0
-          ? `${profileTechSla.onTime} de ${profileTechSla.resolved} resolvidos no prazo${isSmallSample(profileTechSla.resolved) ? " · amostra pequena" : ""}`
-          : "Nenhum resolvido avaliável";
+        const techResolved = assignedTickets.filter(t => t.status === "Resolvido" || t.status === "Fechado");
+        const techActive = assignedTickets.filter(t => t.status !== "Resolvido" && t.status !== "Fechado");
+        const techOverdue = techActive.filter(t => isTicketOverdue(t)).length;
+        const techSlaCompliance = assignedTickets.length > 0 ? Math.round(((assignedTickets.length - techOverdue) / assignedTickets.length) * 100) : 100;
 
-        // TMA em horas úteis (motor oficial, primeira resolução, descontadas as pausas) — mesma fonte do card de SLA.
-        const techTmaStr = profileTechSla && profileTechSla.avgResolutionMin !== null ? formatBusinessMinutes(profileTechSla.avgResolutionMin) : "Sem dados";
-        const techTmaSub = profileTechSla && profileTechSla.resolved > 0
-          ? `Média de ${profileTechSla.resolved} resolvido${profileTechSla.resolved > 1 ? "s" : ""} · horas úteis${isSmallSample(profileTechSla.resolved) ? " · amostra pequena" : ""}`
-          : "Nenhum resolvido avaliável";
+        let techTmaStr = "N/A";
+        if (techResolved.length > 0) {
+          const totalMs = techResolved.reduce((sum, t) => {
+            if (t.createdAt && t.updatedAt) {
+              const duration = new Date(t.updatedAt).getTime() - new Date(t.createdAt).getTime();
+              return sum + (duration > 0 ? duration : 0);
+            }
+            return sum;
+          }, 0);
+          const avgMs = totalMs / techResolved.length;
+          const avgMinutes = avgMs / (1000 * 60);
+          if (avgMinutes < 1) techTmaStr = `${Math.round(avgMs / 1000)}s`;
+          else if (avgMinutes < 60) techTmaStr = `${Math.round(avgMinutes)} min`;
+          else {
+            const h = Math.floor(avgMinutes / 60);
+            const m = Math.round(avgMinutes % 60);
+            techTmaStr = m > 0 ? `${h}h ${m}m` : `${h}h`;
+          }
+        }
 
         // Recent Activity Comments by this user
         const userComments = tickets
@@ -4179,127 +5192,163 @@ export default function App() {
           return true;
         });
 
-        const profilePresence = presenceOf(selectedTechProfile, currentSession);
-        const canEditProfile = currentSession?.role === "tecnico" && users.some(u => u.id === selectedTechProfile.id);
-        const canEditPhoto = canEditProfile; // somente Técnico (TI/Admin), e só para contas cadastradas
         const initials = selectedTechProfile.name.split(" ").map(n => n[0]).join("").substring(0, 2).toUpperCase() || "U";
 
         return (
-          <Drawer ariaLabel={`Perfil de ${selectedTechProfile.name}`} onClose={() => setIsTechProfileModalOpen(false)} restoreFocusTo={profileOpenerRef}>
-            {/* Cabeçalho */}
-            <div className="px-5 pt-5 pb-4 border-b border-default bg-surface">
-              <div className="flex items-start gap-3.5">
-                <Avatar name={selectedTechProfile.name} photo={selectedTechProfile.photo} className="h-14 w-14 text-lg" fallbackClassName="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20" />
-                <div className="min-w-0 flex-1">
-                  <h2 className="font-display text-lg font-bold text-primary leading-snug break-words">{selectedTechProfile.name}</h2>
-                  <p className="text-sm text-secondary">{selectedTechProfile.department || "—"}</p>
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1.5 h-6 px-2 rounded-md border border-default bg-surface-2 text-xs font-medium text-secondary">
-                      {userIsTech ? <Shield className="h-3 w-3" /> : <UserIcon className="h-3 w-3" />}
-                      {roleLabel(userIsTech ? "tecnico" : "colaborador")}
-                    </span>
-                    {profilePresence !== "unknown" && (
-                      <span className="inline-flex items-center gap-1.5 text-xs text-secondary">
-                        <span className={`h-2 w-2 rounded-full ${profilePresence === "online" ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"}`} />
-                        {profilePresence === "online" ? "Online" : "Offline"}
-                      </span>
-                    )}
-                    {isCurrentSessionUser && <span className="text-xs text-muted">· Sua conta</span>}
-                  </div>
-                </div>
-                <button type="button" onClick={() => setIsTechProfileModalOpen(false)} aria-label="Fechar perfil" title="Fechar (Esc)" className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-lg text-secondary hover:text-primary hover:bg-surface-2 transition-colors duration-150 cursor-pointer">
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              {(canEditProfile || isCurrentSessionUser || canEditPhoto) && (
-                <div className="mt-4 flex flex-wrap gap-2">
-                  {canEditPhoto && (
-                    <>
-                      <input ref={photoInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(e) => handlePhotoPicked(e.target.files?.[0])} />
-                      <button
-                        type="button"
-                        onClick={() => photoInputRef.current?.click()}
-                        disabled={photoBusy}
-                        aria-busy={photoBusy}
-                        className="h-9 px-3.5 inline-flex items-center gap-2 rounded-lg border border-default bg-surface hover:bg-surface-2 disabled:opacity-60 disabled:cursor-not-allowed text-sm font-medium text-primary transition-colors duration-150 cursor-pointer"
+          <div 
+            onClick={() => setIsTechProfileModalOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-app/85 backdrop-blur-md p-3 sm:p-4 cursor-pointer"
+          >
+            <div 
+              onClick={(e) => e.stopPropagation()}
+              className="bg-app border border-default/80 w-full max-w-4xl rounded-2xl overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150 flex flex-col max-h-[92vh] cursor-default"
+            >
+              
+              {/* Profile Cover & Header */}
+              <div className="relative p-5 sm:p-6 bg-gradient-to-r from-[#121215] via-[#16161c] to-[#0d1310] border-b border-default/80">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  
+                  <div className="flex items-center gap-4">
+                    {/* Glowing Avatar */}
+                    <div className="relative shrink-0">
+                      <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-surface border-2 border-emerald-500/40 flex items-center justify-center text-emerald-400 font-extrabold text-xl sm:text-2xl shadow-xl shadow-emerald-500/10">
+                        {initials}
+                      </div>
+                      <span 
+                        className={`absolute -bottom-1 -right-1 w-5 h-5 rounded-full border-2 border-subtle flex items-center justify-center text-[9px] font-black ${
+                          selectedTechProfile.isOnline !== false ? "bg-emerald-500 text-black" : "bg-surface-3 text-secondary"
+                        }`}
+                        title={selectedTechProfile.isOnline !== false ? "Online" : "Offline"}
                       >
-                        <Camera className="h-4 w-4 text-secondary" aria-hidden />
-                        {photoBusy ? "Enviando…" : selectedTechProfile.photo ? "Alterar foto" : "Adicionar foto"}
-                      </button>
-                      {selectedTechProfile.photo && (
-                        <button
-                          type="button"
-                          onClick={handleRemovePhoto}
-                          disabled={photoBusy}
-                          className="h-9 px-3 inline-flex items-center gap-2 rounded-lg text-sm font-medium text-secondary hover:text-primary hover:bg-surface-2 disabled:opacity-60 disabled:cursor-not-allowed transition-colors duration-150 cursor-pointer"
-                        >
-                          <Trash2 className="h-4 w-4" aria-hidden />Remover foto
-                        </button>
-                      )}
-                    </>
-                  )}
-                  {canEditProfile && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const target = selectedTechProfile;
-                        setIsTechProfileModalOpen(false);
-                        handleStartEditUser(target);
-                        setIsUserModalOpen(true);
-                      }}
-                      className="h-9 px-3.5 inline-flex items-center gap-2 rounded-lg border border-default bg-surface hover:bg-surface-2 text-sm font-medium text-primary transition-colors duration-150 cursor-pointer"
-                    >
-                      Editar colaborador
-                    </button>
-                  )}
-                  {isCurrentSessionUser && (
-                    <button
-                      type="button"
-                      onClick={() => { setIsTechProfileModalOpen(false); setIsNewTicketModalOpen(true); }}
-                      className="h-9 px-3.5 inline-flex items-center gap-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
-                    >
-                      <PlusCircle className="h-4 w-4" />Novo Chamado
-                    </button>
-                  )}
-                </div>
-              )}
-              {photoError && <p role="alert" className="mt-2 text-[13px] text-rose-800 dark:text-rose-300">{photoError}</p>}
-            </div>
+                        {selectedTechProfile.isOnline !== false ? "ON" : "OFF"}
+                      </span>
+                    </div>
 
-            {/* Abas */}
-            <div role="tablist" aria-label="Seções do perfil" className="flex px-2 border-b border-default bg-surface overflow-x-auto scrollbar-none">
-              {([
-                { id: "overview", label: "Visão geral", icon: UserIcon, count: null },
-                { id: "tickets", label: "Chamados", icon: FileText, count: totalTicketsCount },
-                { id: "metrics", label: "Métricas", icon: Cpu, count: null },
-                { id: "activity", label: "Atividade", icon: MessageSquare, count: userComments.length },
-              ] as const).filter(({ id }) => id !== "metrics" || userIsTech).map(({ id, label, icon: Icon, count }) => (
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-display font-black text-primary text-lg sm:text-2xl tracking-tight">
+                          {selectedTechProfile.name}
+                        </h3>
+                        {userIsTech ? (
+                          <span className="text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-sm">
+                            TÉCNICO / TI
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30 shadow-sm">
+                            COLABORADOR
+                          </span>
+                        )}
+                        {isCurrentSessionUser && (
+                          <span className="text-[9px] font-bold uppercase px-2 py-0.5 rounded bg-surface-2 text-secondary border border-default">
+                            Sua Conta
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-secondary">
+                        <span className="flex items-center gap-1">
+                          <Mail className="h-3.5 w-3.5 text-muted" />
+                          {selectedTechProfile.email || `${selectedTechProfile.name.toLowerCase().replace(/\s+/g, ".")}@gran7.com.br`}
+                        </span>
+                        <span className="text-muted">•</span>
+                        <span className="flex items-center gap-1">
+                          <Building className="h-3.5 w-3.5 text-muted" />
+                          Setor: <strong className="text-primary font-semibold">{selectedTechProfile.department || "Geral"}</strong>
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex sm:flex-col items-end justify-between sm:justify-center gap-2 border-t sm:border-t-0 pt-3 sm:pt-0 border-default/60">
+                    <button
+                      onClick={() => setIsTechProfileModalOpen(false)}
+                      className="text-secondary hover:text-primary text-xs font-bold bg-surface hover:bg-surface-2 px-4 py-2 rounded-xl transition cursor-pointer border border-default shadow-sm"
+                    >
+                      Fechar Perfil
+                    </button>
+                    {isCurrentSessionUser && (
+                      <button
+                        onClick={() => {
+                          setIsTechProfileModalOpen(false);
+                          setIsNewTicketModalOpen(true);
+                        }}
+                        className="text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-black px-3.5 py-1.5 rounded-xl transition cursor-pointer flex items-center gap-1.5 shadow-md shadow-emerald-500/10"
+                      >
+                        <PlusCircle className="h-3.5 w-3.5" />
+                        <span>Novo Chamado</span>
+                      </button>
+                    )}
+                  </div>
+
+                </div>
+              </div>
+
+              {/* Navigation Tabs Bar inside Modal */}
+              <div className="flex items-center gap-1 sm:gap-2 px-4 sm:px-6 border-b border-default/80 bg-surface overflow-x-auto scrollbar-none">
                 <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={profileTab === id}
-                  onClick={() => setProfileModalTab(id)}
-                  className={`py-2.5 px-2.5 text-[13px] font-medium inline-flex items-center gap-1 border-b-2 whitespace-nowrap cursor-pointer transition-colors duration-150 ${
-                    profileTab === id ? "border-emerald-600 text-emerald-700 dark:border-emerald-400 dark:text-emerald-400" : "border-transparent text-secondary hover:text-primary"
+                  onClick={() => setProfileModalTab("overview")}
+                  className={`py-3 px-3 sm:px-4 text-xs font-bold transition flex items-center gap-2 border-b-2 whitespace-nowrap cursor-pointer ${
+                    profileModalTab === "overview"
+                      ? "border-emerald-400 text-emerald-400 bg-emerald-500/5"
+                      : "border-transparent text-secondary hover:text-primary"
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" aria-hidden />
-                  {label}
-                  {count !== null && <span className="text-[11px] bg-surface-2 text-secondary font-semibold px-1.5 rounded-full">{count}</span>}
+                  <UserIcon className="h-3.5 w-3.5" />
+                  <span>Visão Geral & Dados</span>
                 </button>
-              ))}
-            </div>
 
-            {/* Conteúdo */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-app" role="tabpanel">
+                <button
+                  onClick={() => setProfileModalTab("tickets")}
+                  className={`py-3 px-3 sm:px-4 text-xs font-bold transition flex items-center gap-2 border-b-2 whitespace-nowrap cursor-pointer ${
+                    profileModalTab === "tickets"
+                      ? "border-emerald-400 text-emerald-400 bg-emerald-500/5"
+                      : "border-transparent text-secondary hover:text-primary"
+                  }`}
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>Chamados & Histórico</span>
+                  <span className="text-[10px] bg-surface-2 text-secondary font-extrabold px-1.5 py-0.2 rounded-full">
+                    {totalTicketsCount}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => setProfileModalTab("metrics")}
+                  className={`py-3 px-3 sm:px-4 text-xs font-bold transition flex items-center gap-2 border-b-2 whitespace-nowrap cursor-pointer ${
+                    profileModalTab === "metrics"
+                      ? "border-emerald-400 text-emerald-400 bg-emerald-500/5"
+                      : "border-transparent text-secondary hover:text-primary"
+                  }`}
+                >
+                  <Cpu className="h-3.5 w-3.5" />
+                  <span>Métricas & Desempenho</span>
+                </button>
+
+                <button
+                  onClick={() => setProfileModalTab("activity")}
+                  className={`py-3 px-3 sm:px-4 text-xs font-bold transition flex items-center gap-2 border-b-2 whitespace-nowrap cursor-pointer ${
+                    profileModalTab === "activity"
+                      ? "border-emerald-400 text-emerald-400 bg-emerald-500/5"
+                      : "border-transparent text-secondary hover:text-primary"
+                  }`}
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>Atividades Recentes</span>
+                  <span className="text-[10px] bg-surface-2 text-secondary font-extrabold px-1.5 py-0.2 rounded-full">
+                    {userComments.length}
+                  </span>
+                </button>
+              </div>
+
+              {/* Modal Main Body Content */}
+              <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6 min-h-[350px] max-h-[60vh] bg-app/40">
 
                 {/* TAB 1: VISÃO GERAL */}
-                {profileTab === "overview" && (
+                {profileModalTab === "overview" && (
                   <div className="space-y-6 animate-in fade-in duration-200">
                     
                     {/* Consolidated Bento Cards */}
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
                       <div className="bg-surface border border-default/80 rounded-xl p-4 space-y-1">
                         <span className="text-[10px] font-bold text-muted uppercase tracking-wider block">Total de Chamados</span>
                         <div className="text-2xl font-extrabold text-primary">{totalTicketsCount}</div>
@@ -4307,25 +5356,25 @@ export default function App() {
                       </div>
 
                       <div className="bg-surface border border-default/80 rounded-xl p-4 space-y-1">
-                        <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider block">Em Aberto / Ativos</span>
-                        <div className="text-2xl font-extrabold text-amber-700 dark:text-amber-400">{activeTicketsCount}</div>
+                        <span className="text-[10px] font-bold text-amber-500 uppercase tracking-wider block">Em Aberto / Ativos</span>
+                        <div className="text-2xl font-extrabold text-amber-400">{activeTicketsCount}</div>
                         <span className="text-[10px] text-muted block">Aguardando/em fila</span>
                       </div>
 
                       <div className="bg-surface border border-default/80 rounded-xl p-4 space-y-1">
-                        <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider block">Resolvidos / Fechados</span>
-                        <div className="text-2xl font-extrabold text-emerald-700 dark:text-emerald-400">{resolvedTicketsCount}</div>
+                        <span className="text-[10px] font-bold text-emerald-500 uppercase tracking-wider block">Resolvidos / Fechados</span>
+                        <div className="text-2xl font-extrabold text-emerald-400">{resolvedTicketsCount}</div>
                         <span className="text-[10px] text-muted block">Finalizados com sucesso</span>
                       </div>
 
                       <div className="bg-surface border border-default/80 rounded-xl p-4 space-y-1">
-                        <span className="text-[10px] font-bold text-sky-700 dark:text-sky-400 uppercase tracking-wider block">
+                        <span className="text-[10px] font-bold text-sky-400 uppercase tracking-wider block">
                           {userIsTech ? "SLA Cumprimento" : "Resolutividade"}
                         </span>
-                        <div className="text-2xl font-extrabold text-sky-700 dark:text-sky-400">
-                          {userIsTech ? (techSlaPct !== null ? `${techSlaPct}%` : "Sem dados") : totalTicketsCount > 0 ? `${Math.round((resolvedTicketsCount / totalTicketsCount) * 100)}%` : "—"}
+                        <div className="text-2xl font-extrabold text-sky-400">
+                          {userIsTech ? `${techSlaCompliance}%` : totalTicketsCount > 0 ? `${Math.round((resolvedTicketsCount / totalTicketsCount) * 100)}%` : "100%"}
                         </div>
-                        <span className="text-[10px] text-muted block">{userIsTech ? techSlaSub : "Taxa de conclusão"}</span>
+                        <span className="text-[10px] text-muted block">{userIsTech ? "Cumprimento de prazo" : "Taxa de conclusão"}</span>
                       </div>
                     </div>
 
@@ -4333,13 +5382,13 @@ export default function App() {
                     <div className="bg-surface border border-default/80 rounded-2xl p-5 space-y-4">
                       <div className="flex items-center justify-between border-b border-default/60 pb-3">
                         <h4 className="text-xs font-bold text-primary uppercase tracking-wider flex items-center gap-2">
-                          <UserIcon className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                          <UserIcon className="h-4 w-4 text-emerald-400" />
                           Informações da Conta & Acesso
                         </h4>
-                        {selectedTechProfile.id && <span className="text-[10px] font-mono text-muted">ID: {selectedTechProfile.id}</span>}
+                        <span className="text-[10px] font-mono text-muted">ID: {selectedTechProfile.id || "USR-REGISTRO"}</span>
                       </div>
 
-                      <div className="grid grid-cols-1 gap-4 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                         <div className="space-y-1">
                           <span className="text-[10px] font-bold text-muted uppercase">Nome Completo</span>
                           <p className="font-semibold text-primary">{selectedTechProfile.name}</p>
@@ -4347,30 +5396,34 @@ export default function App() {
 
                         <div className="space-y-1">
                           <span className="text-[10px] font-bold text-muted uppercase">E-mail de Contato</span>
-                          <p className="font-semibold text-primary break-all">{selectedTechProfile.email || "—"}</p>
+                          <p className="font-semibold text-primary">{selectedTechProfile.email || `${selectedTechProfile.name.toLowerCase().replace(/\s+/g, ".")}@gran7.com.br`}</p>
                         </div>
 
                         <div className="space-y-1">
                           <span className="text-[10px] font-bold text-muted uppercase">Cargo / Nível de Permissão</span>
-                          <p className="font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-                            <Shield className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+                          <p className="font-semibold text-emerald-400 flex items-center gap-1.5">
+                            <Shield className="h-3.5 w-3.5 text-emerald-400" />
                             {userIsTech ? "Administrativo & Técnico de Suporte TI" : "Colaborador Solicitante de Chamados"}
                           </p>
                         </div>
 
                         <div className="space-y-1">
                           <span className="text-[10px] font-bold text-muted uppercase">Setor / Departamento</span>
-                          <p className="font-semibold text-primary">{selectedTechProfile.department || "—"}</p>
+                          <p className="font-semibold text-primary">{selectedTechProfile.department || "Tecnologia da Informação"}</p>
                         </div>
 
                         <div className="space-y-1">
-                          <span className="text-[10px] font-bold text-muted uppercase">Presença</span>
-                          <p className="font-semibold text-primary flex items-center gap-1.5">
-                            <span className={`w-2 h-2 rounded-full ${profilePresence === "online" ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"}`} />
-                            {profilePresence === "online" ? "Online" : profilePresence === "offline" ? "Offline" : "Sem informação"}
+                          <span className="text-[10px] font-bold text-muted uppercase">Status do Atendimento</span>
+                          <p className="font-semibold text-emerald-400 flex items-center gap-1.5">
+                            <span className={`w-2 h-2 rounded-full ${selectedTechProfile.isOnline !== false ? "bg-emerald-400 animate-pulse" : "bg-surface-3"}`} />
+                            {selectedTechProfile.isOnline !== false ? "Online e Disponível" : "Ausente / Indisponível"}
                           </p>
                         </div>
 
+                        <div className="space-y-1">
+                          <span className="text-[10px] font-bold text-muted uppercase">Notificações de Sistema</span>
+                          <p className="font-semibold text-secondary">Ativas (Sonoro + Visual Toast)</p>
+                        </div>
                       </div>
                     </div>
 
@@ -4378,12 +5431,12 @@ export default function App() {
                     <div className="bg-surface border border-default/80 rounded-2xl p-5 space-y-4">
                       <div className="flex items-center justify-between border-b border-default/60 pb-3">
                         <h4 className="text-xs font-bold text-primary uppercase tracking-wider flex items-center gap-2">
-                          <Clock className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                          <Clock className="h-4 w-4 text-emerald-400" />
                           Últimos Chamados Registrados
                         </h4>
                         <button
                           onClick={() => setProfileModalTab("tickets")}
-                          className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
+                          className="text-[11px] font-bold text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
                         >
                           Ver Todos ({totalTicketsCount}) <ArrowRight className="h-3 w-3" />
                         </button>
@@ -4402,7 +5455,7 @@ export default function App() {
                                 setSelectedTicketId(ticket.id);
                                 setIsTechProfileModalOpen(false);
                               }}
-                              className="p-3 bg-surface-2/60 border border-default/80 rounded-xl flex items-center justify-between gap-3 hover:border-emerald-500/30 transition cursor-pointer group"
+                              className="p-3 bg-app/60 border border-default/80 rounded-xl flex items-center justify-between gap-3 hover:border-emerald-500/30 transition cursor-pointer group"
                             >
                               <div className="space-y-0.5 min-w-0">
                                 <div className="flex items-center gap-2">
@@ -4410,15 +5463,15 @@ export default function App() {
                                   <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-surface-2 text-secondary">
                                     {ticket.status}
                                   </span>
-                                  <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
+                                  <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                                     {ticket.category}
                                   </span>
                                 </div>
-                                <h5 className="text-xs font-bold text-primary group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors truncate">
+                                <h5 className="text-xs font-bold text-primary group-hover:text-emerald-400 transition-colors truncate">
                                   {ticket.title}
                                 </h5>
                               </div>
-                              <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold shrink-0 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+                              <span className="text-[10px] text-emerald-400 font-bold shrink-0 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
                                 Abrir <ArrowRight className="h-3 w-3" />
                               </span>
                             </div>
@@ -4431,16 +5484,16 @@ export default function App() {
                 )}
 
                 {/* TAB 2: CHAMADOS & HISTÓRICO */}
-                {profileTab === "tickets" && (
+                {profileModalTab === "tickets" && (
                   <div className="space-y-4 animate-in fade-in duration-200">
                     
                     {/* Filter Pills */}
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-1">
                       <button
                         onClick={() => setProfileTicketsFilter("all")}
                         className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
                           profileTicketsFilter === "all"
-                            ? "bg-emerald-600 text-white"
+                            ? "bg-emerald-500 text-black shadow-md shadow-emerald-500/10"
                             : "bg-surface text-secondary hover:text-primary border border-default/80"
                         }`}
                       >
@@ -4451,7 +5504,7 @@ export default function App() {
                         onClick={() => setProfileTicketsFilter("active")}
                         className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
                           profileTicketsFilter === "active"
-                            ? "bg-amber-500 text-white"
+                            ? "bg-amber-500 text-black shadow-md shadow-amber-500/10"
                             : "bg-surface text-secondary hover:text-primary border border-default/80"
                         }`}
                       >
@@ -4462,7 +5515,7 @@ export default function App() {
                         onClick={() => setProfileTicketsFilter("resolved")}
                         className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
                           profileTicketsFilter === "resolved"
-                            ? "bg-emerald-600 text-white"
+                            ? "bg-emerald-500 text-black shadow-md shadow-emerald-500/10"
                             : "bg-surface text-secondary hover:text-primary border border-default/80"
                         }`}
                       >
@@ -4473,7 +5526,7 @@ export default function App() {
                         onClick={() => setProfileTicketsFilter("projects")}
                         className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
                           profileTicketsFilter === "projects"
-                            ? "bg-sky-600 text-white"
+                            ? "bg-sky-500 text-black shadow-md shadow-sky-500/10"
                             : "bg-surface text-secondary hover:text-primary border border-default/80"
                         }`}
                       >
@@ -4505,7 +5558,7 @@ export default function App() {
                                 setSelectedTicketId(ticket.id);
                                 setIsTechProfileModalOpen(false);
                               }}
-                              className={`p-4 bg-surface border border-default/80 rounded-xl flex flex-col gap-2 hover:border-emerald-500/40 transition cursor-pointer group border-l-4 ${priorityBorder}`}
+                              className={`p-4 bg-surface border border-default/80 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-emerald-500/40 transition cursor-pointer group border-l-4 ${priorityBorder}`}
                             >
                               <div className="space-y-1 flex-1 min-w-0">
                                 <div className="flex flex-wrap items-center gap-2">
@@ -4514,8 +5567,8 @@ export default function App() {
                                   </span>
                                   <span className={`border text-[9px] font-bold uppercase px-1.5 py-0.2 rounded ${
                                     isClosed 
-                                      ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20" 
-                                      : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20"
+                                      ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" 
+                                      : "bg-amber-500/10 text-amber-400 border-amber-500/20"
                                   }`}>
                                     {ticket.status}
                                   </span>
@@ -4523,7 +5576,7 @@ export default function App() {
                                     {ticket.category}
                                   </span>
                                 </div>
-                                <h4 className="text-xs font-bold text-primary group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors truncate">
+                                <h4 className="text-xs font-bold text-primary group-hover:text-emerald-400 transition-colors truncate">
                                   {ticket.title}
                                 </h4>
                                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-muted">
@@ -4539,9 +5592,9 @@ export default function App() {
                                 </div>
                               </div>
 
-                              <div className="flex items-center justify-between gap-1 shrink-0 text-[10px]">
+                              <div className="flex sm:flex-col items-start sm:items-end justify-between sm:justify-center gap-1 shrink-0 text-[10px]">
                                 <span className="font-extrabold text-secondary uppercase">{ticket.priority}</span>
-                                <span className="text-emerald-700 dark:text-emerald-400 font-bold opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+                                <span className="text-emerald-400 font-bold opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
                                   Ver Chamado <ArrowRight className="h-3 w-3" />
                                 </span>
                               </div>
@@ -4555,31 +5608,31 @@ export default function App() {
                 )}
 
                 {/* TAB 3: MÉTRICAS & DESEMPENHO */}
-                {profileTab === "metrics" && userIsTech && (
+                {profileModalTab === "metrics" && (
                   <div className="space-y-5 animate-in fade-in duration-200">
                     <div className="bg-surface border border-default/80 rounded-2xl p-5 space-y-4">
                       <h4 className="text-xs font-bold text-primary uppercase tracking-wider flex items-center gap-2">
-                        <Cpu className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                        <Cpu className="h-4 w-4 text-emerald-400" />
                         Relatório de Desempenho do Perfil
                       </h4>
 
-                      <div className="grid grid-cols-1 gap-3 text-center">
-                        <div className="p-4 bg-surface-2/60 border border-default/80 rounded-xl space-y-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-center">
+                        <div className="p-4 bg-app/60 border border-default/80 rounded-xl space-y-1">
                           <span className="text-[10px] font-bold text-muted uppercase block">Total de Atendimentos</span>
                           <span className="text-2xl font-black text-primary">{totalTicketsCount}</span>
                           <span className="text-[10px] text-muted block">Registros associados</span>
                         </div>
 
-                        <div className="p-4 bg-surface-2/60 border border-default/80 rounded-xl space-y-1">
-                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase block">SLA de Atendimento</span>
-                          <span className="text-2xl font-black text-emerald-700 dark:text-emerald-400">{techSlaPct !== null ? `${techSlaPct}%` : "Sem dados"}</span>
-                          <span className="text-[10px] text-muted block">{techSlaSub}</span>
+                        <div className="p-4 bg-app/60 border border-default/80 rounded-xl space-y-1">
+                          <span className="text-[10px] font-bold text-emerald-400 uppercase block">SLA de Atendimento</span>
+                          <span className="text-2xl font-black text-emerald-400">{techSlaCompliance}%</span>
+                          <span className="text-[10px] text-muted block">Dentro do prazo estabelecido</span>
                         </div>
 
-                        <div className="p-4 bg-surface-2/60 border border-default/80 rounded-xl space-y-1">
-                          <span className="text-[10px] font-bold text-sky-700 dark:text-sky-400 uppercase block">Tempo Médio (TMA)</span>
-                          <span className="text-2xl font-black text-sky-700 dark:text-sky-400">{techTmaStr}</span>
-                          <span className="text-[10px] text-muted block">{techTmaSub}</span>
+                        <div className="p-4 bg-app/60 border border-default/80 rounded-xl space-y-1">
+                          <span className="text-[10px] font-bold text-sky-400 uppercase block">Tempo Médio (TMA)</span>
+                          <span className="text-2xl font-black text-sky-400">{techTmaStr}</span>
+                          <span className="text-[10px] text-muted block">Tempo até encerramento</span>
                         </div>
                       </div>
                     </div>
@@ -4587,7 +5640,7 @@ export default function App() {
                     {/* Categories distribution */}
                     <div className="bg-surface border border-default/80 rounded-2xl p-5 space-y-4">
                       <h4 className="text-xs font-bold text-primary uppercase tracking-wider flex items-center gap-2">
-                        <Layers className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                        <Layers className="h-4 w-4 text-emerald-400" />
                         Distribuição por Categorias de Suporte
                       </h4>
 
@@ -4611,11 +5664,11 @@ export default function App() {
                 )}
 
                 {/* TAB 4: ATIVIDADES RECENTES */}
-                {profileTab === "activity" && (
+                {profileModalTab === "activity" && (
                   <div className="space-y-4 animate-in fade-in duration-200">
                     <div className="bg-surface border border-default/80 rounded-2xl p-5 space-y-4">
                       <h4 className="text-xs font-bold text-primary uppercase tracking-wider flex items-center gap-2">
-                        <MessageSquare className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                        <MessageSquare className="h-4 w-4 text-emerald-400" />
                         Histórico de Respostas & Comentários
                       </h4>
 
@@ -4632,10 +5685,10 @@ export default function App() {
                                 setSelectedTicketId(comment.ticketId);
                                 setIsTechProfileModalOpen(false);
                               }}
-                              className="p-3.5 bg-surface-2/60 border border-default/80 rounded-xl space-y-2 hover:border-emerald-500/30 transition cursor-pointer group"
+                              className="p-3.5 bg-app/60 border border-default/80 rounded-xl space-y-2 hover:border-emerald-500/30 transition cursor-pointer group"
                             >
                               <div className="flex items-center justify-between text-[10px] text-muted">
-                                <span className="font-bold text-emerald-700 dark:text-emerald-400 group-hover:underline flex items-center gap-1">
+                                <span className="font-bold text-emerald-400 group-hover:underline flex items-center gap-1">
                                   #{comment.ticketId} • {comment.ticketTitle}
                                 </span>
                                 <span>{new Date(comment.timestamp).toLocaleDateString("pt-BR")} às {new Date(comment.timestamp).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>
@@ -4651,80 +5704,25 @@ export default function App() {
                   </div>
                 )}
 
+              </div>
+
+              {/* Footer */}
+              <div className="p-4 bg-surface border-t border-default/80 flex items-center justify-between text-[10px] text-muted">
+                <span>Perfil de {selectedTechProfile.name} • Sistema de Suporte TI Gran7</span>
+                <button
+                  onClick={() => setIsTechProfileModalOpen(false)}
+                  className="px-4 py-1.5 bg-surface-2 hover:bg-surface-3 text-primary font-bold rounded-xl transition cursor-pointer"
+                >
+                  Fechar
+                </button>
+              </div>
 
             </div>
-          </Drawer>
+          </div>
         );
       })()}
-      </AnimatePresence>
 
       {/* Slide-over Modal: Create New Ticket */}
-      {isUserModalOpen && (
-        <div onClick={() => setIsUserModalOpen(false)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleCreateOrUpdateUser}
-            onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setIsUserModalOpen(false); } }}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="user-form-title"
-            className="bg-app border border-default w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-xl shadow-raised"
-          >
-            <div className="px-5 py-4 border-b border-default flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h3 id="user-form-title" className="font-display text-lg font-bold text-primary flex items-center gap-2">
-                  <UserPlus className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden />
-                  {editingUserId ? "Editar Colaborador" : "Adicionar Colaborador"}
-                </h3>
-                <p className="text-[13px] text-secondary mt-0.5">{editingUserId ? "Atualize os dados de acesso do colaborador." : "Crie uma conta para um novo colaborador."}</p>
-              </div>
-              <button type="button" onClick={() => setIsUserModalOpen(false)} aria-label="Fechar" className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-lg text-secondary hover:text-primary hover:bg-surface-2 cursor-pointer"><X className="h-4 w-4" /></button>
-            </div>
-            <div className="p-5 space-y-4">
-              {userFormError && <p role="alert" className="text-[13px] text-rose-800 dark:text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2.5">{userFormError}</p>}
-              <div className="space-y-1.5">
-                <label htmlFor="uf-name" className="block text-sm font-medium text-primary">Nome completo <span className="text-rose-700 dark:text-rose-400">*</span></label>
-                <input id="uf-name" type="text" required autoFocus value={newUserForm.name} onChange={(e) => setNewUserForm({ ...newUserForm, name: e.target.value })} className="h-10 w-full bg-surface border border-default rounded-lg px-3 text-sm text-primary focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15" />
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="uf-email" className="block text-sm font-medium text-primary">E-mail <span className="text-rose-700 dark:text-rose-400">*</span></label>
-                <input id="uf-email" type="email" required value={newUserForm.email} onChange={(e) => setNewUserForm({ ...newUserForm, email: e.target.value })} className="h-10 w-full bg-surface border border-default rounded-lg px-3 text-sm text-primary focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15" />
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="uf-pass" className="block text-sm font-medium text-primary">{editingUserId ? "Nova senha (opcional)" : <>Senha inicial <span className="text-rose-700 dark:text-rose-400">*</span></>}</label>
-                <input id="uf-pass" type="password" autoComplete="new-password" required={!editingUserId} value={newUserForm.password} onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })} className="h-10 w-full bg-surface border border-default rounded-lg px-3 text-sm text-primary focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15" />
-                {editingUserId && <p className="text-xs text-muted leading-relaxed">Deixe em branco para manter a senha atual. Ao definir uma nova, o usuário será desconectado e precisará escolher a própria senha no próximo acesso.</p>}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label htmlFor="uf-dept" className="block text-sm font-medium text-primary">Setor <span className="text-rose-700 dark:text-rose-400">*</span></label>
-                  <select id="uf-dept" required value={newUserForm.department} onChange={(e) => setNewUserForm({ ...newUserForm, department: e.target.value })} className="h-10 w-full bg-surface border border-default rounded-lg px-2.5 text-sm text-primary focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15 cursor-pointer">
-                    {!USER_DEPARTMENTS.includes(newUserForm.department) && newUserForm.department && (
-                      <option value={newUserForm.department}>{newUserForm.department}</option>
-                    )}
-                    {USER_DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}
-                  </select>
-                </div>
-                <div className="space-y-1.5">
-                  <label htmlFor="uf-role" className="block text-sm font-medium text-primary">Nível de acesso</label>
-                  <select id="uf-role" value={newUserForm.role} onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value as UserRole })} className="h-10 w-full bg-surface border border-default rounded-lg px-2.5 text-sm text-primary focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15 cursor-pointer">
-                    <option value="colaborador">Colaborador</option>
-                    <option value="tecnico">Técnico (TI / Admin)</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-            <div className="px-5 py-3.5 border-t border-default bg-surface flex justify-end gap-2">
-              <button type="button" onClick={() => setIsUserModalOpen(false)} className="h-10 px-4 rounded-lg border border-default bg-surface hover:bg-surface-2 text-sm font-medium text-secondary cursor-pointer">Cancelar</button>
-              <button type="submit" disabled={isSubmittingUser} aria-busy={isSubmittingUser} className="h-10 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer">
-                {isSubmittingUser && <RefreshCw className="h-4 w-4 motion-safe:animate-spin" aria-hidden />}
-                {isSubmittingUser ? "Salvando…" : editingUserId ? "Salvar alterações" : "Cadastrar colaborador"}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
       {isNewTicketModalOpen && (
         <div 
           onClick={() => setIsNewTicketModalOpen(false)}
@@ -4739,7 +5737,7 @@ export default function App() {
             <div className="p-5 border-b border-default flex items-center justify-between bg-app/50">
               <div className="flex items-center gap-2">
                 <Shield className="h-5 w-5 text-emerald-400" />
-                <h3 className="font-display font-extrabold text-primary text-base">{newTicketForm.projectDeadline ? "Novo Projeto" : "Novo Chamado de Suporte"}</h3>
+                <h3 className="font-display font-extrabold text-primary text-base">Novo Chamado de Suporte</h3>
               </div>
               <button
                 onClick={() => setIsNewTicketModalOpen(false)}
@@ -4813,7 +5811,7 @@ export default function App() {
 
               {/* Title input */}
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-secondary">{newTicketForm.projectDeadline ? "Nome do Projeto *" : "Título do Chamado *"}</label>
+                <label className="text-xs font-bold text-secondary">Título do Chamado *</label>
                 <input
                   type="text"
                   required
@@ -4838,7 +5836,7 @@ export default function App() {
               </div>
 
               {/* Tipo de Atendimento selection */}
-              {currentSession.role === "tecnico" && PROJECTS_MODULE_ENABLED && (
+              {currentSession.role === "tecnico" && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-secondary flex items-center gap-1.5">
@@ -5115,10 +6113,6 @@ export default function App() {
                         <>
                           <MessageSquare className="h-3 w-3" /> NOVA MENSAGEM
                         </>
-                      ) : notif.type === "resolved" ? (
-                        <>
-                          <Sparkles className="h-3 w-3" /> CHAMADO FINALIZADO
-                        </>
                       ) : (
                         <>
                           <Sparkles className="h-3 w-3" /> NOVO CHAMADO ABERTO
@@ -5231,7 +6225,5 @@ export default function App() {
 
       {preloaderJSX}
     </div>
-    {loginLayer}
-    </>
   );
 }

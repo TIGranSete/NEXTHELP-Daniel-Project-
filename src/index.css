@@ -17,8 +17,8 @@
   --color-emerald-300: #7dec89;
   --color-emerald-400: #4ade52;
   --color-emerald-500: #34c732;
-  --color-emerald-600: #1d871d; /* texto branco sobre esta cor: 4,6:1 (antes 3,1:1) */
-  --color-emerald-700: #176d1a; /* texto verde sobre fundo verde-claro: ≥ 5,5:1 (antes 4,2:1) */
+  --color-emerald-600: #26a925;
+  --color-emerald-700: #1d871d;
   --color-emerald-800: #1a6b1b;
   --color-emerald-900: #165818;
   --color-emerald-950: #072f0a;
@@ -47,45 +47,31 @@
  *   surface-3 = hover/active states, chips
  */
 :root {
-  /* Gran7 Help 3.0 — tema claro */
-  --color-bg-app: #f5f7f8;
+  --color-bg-app: #f8f9fa;
   --color-bg-surface: #ffffff;
-  --color-bg-surface-2: #f1f4f6;
-  --color-bg-surface-3: #e6ebef;
-  --color-bg-sidebar: #ffffff;
+  --color-bg-surface-2: #f1f3f5;
+  --color-bg-surface-3: #e5e7eb;
 
-  --color-border-subtle: #edf1f4;
-  --color-border-default: #e3e8ed;
-  --color-border-sidebar: #e3e8ed;
+  --color-border-subtle: #e9ecef;
+  --color-border-default: #dcdfe3;
 
-  --color-text-primary: #18212b;
-  --color-text-secondary: #4a586a; /* ≥ 6:1 sobre os fundos claros */
-  --color-text-muted: #606c79; /* ≥ 4,6:1 sobre surface-2 (antes 3,3:1) */
-
-  --g7-shadow-card: 0 1px 2px rgba(24, 33, 43, 0.05), 0 1px 3px rgba(24, 33, 43, 0.06);
-  --g7-shadow-raised: 0 4px 14px rgba(24, 33, 43, 0.08);
-  --g7-shadow-pop: 0 12px 32px rgba(24, 33, 43, 0.14);
+  --color-text-primary: #16181d;
+  --color-text-secondary: #495057;
+  --color-text-muted: #868e96;
 }
 
 :root.dark {
-  /* Gran7 Help 3.0 — grafite premium */
-  --color-bg-app: #090b0e;
-  --color-bg-surface: #171c22;
-  --color-bg-surface-2: #1d242b;
-  --color-bg-surface-3: #26303a;
-  --color-bg-sidebar: #11151a;
+  --color-bg-app: #09090b;
+  --color-bg-surface: #121215;
+  --color-bg-surface-2: #18181b;
+  --color-bg-surface-3: #202020;
 
-  --color-border-subtle: #232a31;
-  --color-border-default: #2d353d;
-  --color-border-sidebar: #232a31;
+  --color-border-subtle: #1c1c1f;
+  --color-border-default: #27272a;
 
-  --color-text-primary: #f1f5f9;
-  --color-text-secondary: #9ca8b5;
-  --color-text-muted: #8693a1; /* ≥ 4,9:1 sobre as superfícies escuras (antes 4,2:1) */
-
-  --g7-shadow-card: 0 1px 0 rgba(255, 255, 255, 0.025) inset, 0 1px 2px rgba(0, 0, 0, 0.35);
-  --g7-shadow-raised: 0 6px 18px rgba(0, 0, 0, 0.4);
-  --g7-shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55);
+  --color-text-primary: #f4f4f5;
+  --color-text-secondary: #a1a1aa;
+  --color-text-muted: #71717a;
 }
 
 /* Registers the tokens above as real Tailwind color utilities:
@@ -102,11 +88,6 @@
   --color-primary: var(--color-text-primary);
   --color-secondary: var(--color-text-secondary);
   --color-muted: var(--color-text-muted);
-  --color-sidebar: var(--color-bg-sidebar);
-  --color-sidebar-line: var(--color-border-sidebar);
-  --shadow-card: var(--g7-shadow-card);
-  --shadow-raised: var(--g7-shadow-raised);
-  --shadow-pop: var(--g7-shadow-pop);
 }
 
 html, body {
@@ -129,7 +110,7 @@ html, body {
 }
 
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: #09090b;
   border-radius: 8px;
 }
 
@@ -195,26 +176,3 @@ html, body {
   }
 }
 
-/* Gran7 Help 3.0 — movimento reduzido só dentro do shell interno (não afeta o login). */
-@media (prefers-reduced-motion: reduce) {
-  .app-shell *, .app-shell *::before, .app-shell *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
-
-/* Foco por teclado consistente nos controles do shell. */
-.app-shell :where(button, a, input, select, textarea, [tabindex]):focus-visible {
-  outline: 2px solid var(--color-emerald-500);
-  outline-offset: 2px;
-}
-.app-shell input:focus-visible, .app-shell select:focus-visible, .app-shell textarea:focus-visible {
-  outline-offset: 0;
-}
-
-@keyframes g7-pop {
-  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
-  to { opacity: 1; transform: none; }
-}
