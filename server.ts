@@ -18,11 +18,6 @@ import express from "express";
 import os from "os";
 import { GoogleGenAI, Type } from "@google/genai";
 import { hashPassword, verifyPassword } from "./password-utils";
-import { breachesAt, buildResolutionSnapshot, computeTicketSla, pausePeriods, WAITING_STATUS } from "./src/lib/sla/ticketSla";
-import { nextSeq, unionSlaEvents } from "./src/lib/sla/events";
-import { validPhotoDataUrl } from "./src/lib/photoValidation";
-import { REOPEN_CATEGORIES, REOPEN_MIN_REASON_LENGTH } from "./src/lib/sla/config";
-import type { SlaEvent } from "./src/types";
 import {
   isSupabaseConfigured,
   isSupabaseHealthy,
@@ -84,9 +79,6 @@ const PORT: string | number = (!isAIStudio && process.env.PORT)
 const isServerless = !!process.env.VERCEL || !!process.env.AWS_LAMBDA_FUNCTION_NAME;
 const DB_FILE = isServerless ? path.join(os.tmpdir(), "tickets-db-local.json") : path.join(process.cwd(), "tickets-db-local.json");
 const USERS_FILE = isServerless ? path.join(os.tmpdir(), "users-db-local.json") : path.join(process.cwd(), "users-db-local.json");
-// Fotos de perfil ficam em arquivo próprio: a lista de usuários é reescrita a partir do Supabase (que não tem coluna
-// de foto), então guardar a foto dentro do registro do usuário a perderia na próxima sincronização.
-const PHOTOS_FILE = isServerless ? path.join(os.tmpdir(), "user-photos.json") : path.join(process.cwd(), "user-photos.json");
 
 // Shared file to track active users across processes (e.g. Hostinger cluster/PM2)
 const ACTIVE_USERS_FILE = isServerless ? path.join(os.tmpdir(), "active-users.json") : path.join(process.cwd(), "active-users.json");
@@ -230,17 +222,6 @@ function destroySession(token: string) {
   saveSessions(sessions);
 }
 
-// Drops every active session of a user (e.g. after an admin changes their
-// password, e-mail or role) so stale credentials/roles stop working at once.
-// `exceptToken` keeps the acting admin logged in when they edit themselves.
-function revokeSessionsForUser(userId: string, exceptToken?: string) {
-  const sessions = loadSessions();
-  for (const [token, record] of Object.entries(sessions)) {
-    if (record.id === userId && token !== exceptToken) delete sessions[token];
-  }
-  saveSessions(sessions);
-}
-
 function getSessionFromRequest(req: express.Request): SessionRecord | null {
   const header = req.headers.authorization;
   if (!header || !header.startsWith("Bearer ")) return null;
@@ -345,7 +326,7 @@ interface Ticket {
   description: string;
   category: "Hardware" | "Software" | "Redes" | "Acesso" | "Sistemas" | "Outros";
   priority: "Baixa" | "Média" | "Alta" | "Urgente";
-  status: "Aberto" | "Pendente" | "Em Atendimento" | "Testando" | "Aguardando Solicitante" | "Resolvido" | "Fechado";
+  status: "Aberto" | "Em Atendimento" | "Resolvido" | "Fechado";
   requesterName: string;
   requesterDepartment: string;
   assignedTo: string | null;
@@ -361,34 +342,7 @@ interface Ticket {
   screenshot?: string;
   projectDeadline?: string;
   attachments?: Attachment[];
-  /** Trilha de auditoria do SLA (pausas, retomadas, mudanças de prioridade). */
-  slaEvents?: SlaEvent[];
 }
-
-// ── SLA em horas úteis: helpers de auditoria ──
-// O instante de um evento é SEMPRE o do servidor (nunca do cliente) e nunca anterior ao
-// evento anterior: a pausa não pode ser retroativa nem gerar intervalos negativos.
-function nextSlaEventAt(events: SlaEvent[]): string {
-  const last = events.reduce((max, e) => Math.max(max, Date.parse(e.at) || 0), 0);
-  return new Date(Math.max(Date.now(), last)).toISOString();
-}
-
-/**
- * Acrescenta um evento à trilha (nunca edita nem remove). O servidor define id, seq e instante;
- * o cliente jamais escolhe a data de um evento.
- */
-function addSlaEvent(events: SlaEvent[], data: Omit<SlaEvent, "id" | "seq" | "at">): SlaEvent {
-  const event = { ...data, id: `sla-${data.type}-${crypto.randomUUID()}`, seq: nextSeq(events), at: nextSlaEventAt(events) } as SlaEvent;
-  events.push(event);
-  return event;
-}
-
-function isSlaPaused(ticket: Ticket): boolean {
-  const periods = pausePeriods(ticket as any);
-  return periods.length > 0 && periods[periods.length - 1].endAt === null;
-}
-
-const FINAL_STATUSES = ["Resolvido", "Fechado"];
 
 // Default Seed Data
 const DEFAULT_TICKETS: Ticket[] = [];
@@ -442,12 +396,6 @@ function mergeTickets(local: Ticket[], remote: Ticket[]): Ticket[] {
     } else {
       const localTime = new Date(t.updatedAt || t.createdAt || 0).getTime();
       const remoteTime = new Date(remoteT.updatedAt || remoteT.createdAt || 0).getTime();
-      // A trilha de SLA é só de acrescentar: nunca perder eventos de nenhuma das cópias.
-      const events = unionSlaEvents(t.slaEvents, remoteT.slaEvents);
-      if (events.length > 0) {
-        t.slaEvents = events;
-        remoteT.slaEvents = events;
-      }
       if (localTime > remoteTime) {
         mergedMap.set(t.id, t);
         console.log(`[Supabase Sync] Chamado #${t.id} local é mais recente (${t.updatedAt}) que o Supabase (${remoteT.updatedAt}). Preservando alteração local.`);
@@ -1135,123 +1083,37 @@ app.post("/api/heartbeat", (req, res) => {
   res.json({ status: "ok" });
 });
 
-// PRESENÇA (não é sessão). Chamado via navigator.sendBeacon quando a página é descarregada (F5, navegação,
-// fechar aba, app em segundo plano no celular) para a presença limpar na hora em vez de esperar o heartbeat.
-//
-// IMPORTANTE: este aviso NUNCA encerra a sessão. Antes ele invalidava o token e, como o evento de descarga
-// também dispara ao recarregar a página, qualquer F5 desconectava o usuário. A sessão só termina por logout
-// explícito (/api/logout), revogação administrativa ou vencimento (SESSION_TTL_MS).
-//
-// A identidade vem da SESSÃO validada pelo token (o corpo não é confiável): sem token válido o aviso é
-// ignorado, então ninguém consegue derrubar a presença de outra pessoa. O sendBeacon não envia cabeçalhos,
-// por isso o token segue no corpo (nunca é devolvido na resposta).
+// Called via navigator.sendBeacon on logout/tab-close so presence clears
+// immediately instead of waiting for the heartbeat to time out.
 app.post("/api/offline", (req, res) => {
-  const { token } = req.body || {};
-  if (token && typeof token === "string") {
-    const record = loadSessions()[token];
-    if (record && record.expiresAt > Date.now()) {
-      markUserOffline(record.email);
-      markUserOffline(record.name);
-    }
+  const { email, name, token } = req.body || {};
+  if (email && typeof email === "string") {
+    markUserOffline(email);
   }
+  if (name && typeof name === "string") {
+    markUserOffline(name);
+  }
+
+  // Also invalidate the session token, if the beacon carried one, so a
+  // stolen/copied token from this device stops working right away too.
+  // (navigator.sendBeacon can't set custom headers, so it's sent in the body.)
+  if (token && typeof token === "string") {
+    destroySession(token);
+  }
+
   res.json({ status: "ok" });
 });
 
-// Logout explícito: revoga o token no servidor e limpa a presença imediatamente.
+// Explicit logout: invalidates the session token server-side.
 app.post("/api/logout", requireAuth, (req, res) => {
   const header = req.headers.authorization;
   if (header && header.startsWith("Bearer ")) {
     destroySession(header.slice("Bearer ".length).trim());
   }
-  const who: SessionRecord | undefined = (req as any).authUser;
-  if (who) {
-    markUserOffline(who.email);
-    markUserOffline(who.name);
-  }
   res.json({ status: "ok" });
 });
 
 // Login/Auth endpoint
-// ── "Esqueci a senha" (somente colaboradores) ─────────────────────────────────
-// Redefinição sem e-mail: o colaborador informa o e-mail e escolhe a nova senha.
-// Contas de técnico/admin NUNCA podem ser redefinidas por aqui (a TI altera pela gestão de colaboradores).
-// Limite simples por IP para dificultar abuso.
-const forgotAttempts = new Map<string, { count: number; resetAt: number }>();
-const FORGOT_MAX = 8;
-const FORGOT_WINDOW_MS = 15 * 60 * 1000;
-
-app.post("/api/forgot-password", async (req, res) => {
-  try {
-    const ip = String(req.ip || req.socket.remoteAddress || "unknown");
-    const now = Date.now();
-    const rec = forgotAttempts.get(ip);
-    if (!rec || rec.resetAt <= now) {
-      forgotAttempts.set(ip, { count: 1, resetAt: now + FORGOT_WINDOW_MS });
-    } else {
-      rec.count++;
-      if (rec.count > FORGOT_MAX) {
-        return res.status(429).json({ error: "Muitas tentativas. Aguarde alguns minutos e tente novamente." });
-      }
-    }
-
-    const { email, newPassword } = req.body || {};
-    if (typeof email !== "string" || typeof newPassword !== "string" || !email.trim() || !newPassword) {
-      return res.status(400).json({ error: "Informe o e-mail e a nova senha." });
-    }
-    if (newPassword.length < 6 || !/\d/.test(newPassword) || !/[a-zA-Z]/.test(newPassword)) {
-      return res.status(400).json({ error: "A senha deve ter ao menos 6 caracteres, com letras e números." });
-    }
-
-    const emailLower = email.trim().toLowerCase();
-    const users = await loadUsers();
-    let index = users.findIndex(u => u.email.toLowerCase() === emailLower);
-
-    // O login consulta o Supabase primeiro; fazemos o mesmo aqui para não depender de cache local defasado.
-    let dbUser: User | null = null;
-    if (isSupabaseConfigured() && isSupabaseHealthy()) {
-      try { dbUser = (await getSupabaseUserByEmail(emailLower)) || null; } catch { dbUser = null; }
-    }
-    const found: User | null = dbUser || (index !== -1 ? users[index] : null);
-
-    if (!found) {
-      console.log(`[Forgot Password] E-mail não cadastrado: ${emailLower}`);
-      return res.status(404).json({ error: "E-mail não cadastrado. Confira o endereço digitado." });
-    }
-    if (found.role !== "colaborador") {
-      console.log(`[Forgot Password] Conta não-colaborador recusada: ${emailLower} (${found.role})`);
-      return res.status(403).json({ error: "Esta conta é da equipe de TI e não pode ser redefinida por aqui. Procure outro técnico." });
-    }
-
-    const user: User = { ...(index !== -1 ? users[index] : found), ...found, password: newPassword, mustChangePassword: false, updatedAt: new Date().toISOString() } as User;
-    if (index === -1) { users.push(user); index = users.length - 1; } else { users[index] = user; }
-    await saveUsers(users, user);
-
-    if (isSupabaseConfigured() && isSupabaseHealthy()) {
-      try {
-        await saveSupabaseUser({
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          password: newPassword,
-          department: user.department,
-          role: "colaborador",
-          mustChangePassword: false
-        });
-      } catch (dbErr: any) {
-        console.error("[Forgot Password] Falha ao sincronizar com Supabase:", dbErr.message);
-      }
-    }
-
-    // Sessões antigas dessa conta deixam de valer.
-    revokeSessionsForUser(user.id);
-    console.log(`[Forgot Password] Senha redefinida para colaborador: ${emailLower}`);
-    res.json({ success: true, message: "Senha redefinida com sucesso. Entre com a nova senha." });
-  } catch (error) {
-    console.error("Erro em /api/forgot-password:", error);
-    res.status(500).json({ error: "Erro interno ao redefinir a senha." });
-  }
-});
-
 app.post("/api/login", async (req, res) => {
   try {
     const { email, password } = req.body;
@@ -1473,71 +1335,11 @@ app.post("/api/change-password", requireAuth, async (req, res) => {
   }
 });
 
-// ── Fotos de perfil (somente contas Técnico / Admin podem adicionar, trocar ou remover) ──
-
-function loadPhotos(): Record<string, string> {
-  try {
-    if (fs.existsSync(PHOTOS_FILE)) {
-      const raw = fs.readFileSync(PHOTOS_FILE, "utf-8").trim();
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
-      }
-    }
-  } catch (e) {
-    console.error("Erro ao ler fotos de perfil:", e);
-  }
-  return {};
-}
-
-function savePhotos(photos: Record<string, string>) {
-  try {
-    fs.writeFileSync(PHOTOS_FILE, JSON.stringify(photos), "utf-8");
-  } catch (e) {
-    console.error("Erro ao salvar fotos de perfil:", e);
-  }
-}
-
-app.put("/api/users/:id/photo", requireAuth, requireTech, async (req, res) => {
-  try {
-    const { id } = req.params;
-    const users = await loadUsers();
-    if (!users.some((u) => u.id === id)) return res.status(404).json({ error: "Colaborador não encontrado." });
-    const { photo } = req.body || {};
-    if (!validPhotoDataUrl(photo)) {
-      return res.status(400).json({ error: "Envie uma imagem JPEG, PNG ou WEBP válida (até cerca de 300 KB)." });
-    }
-    const photos = loadPhotos();
-    photos[id] = photo;
-    savePhotos(photos);
-    res.json({ id, photo });
-  } catch (error) {
-    console.error("Erro ao salvar foto de perfil:", error);
-    res.status(500).json({ error: "Erro interno ao salvar a foto." });
-  }
-});
-
-app.delete("/api/users/:id/photo", requireAuth, requireTech, async (req, res) => {
-  try {
-    const { id } = req.params;
-    const photos = loadPhotos();
-    if (photos[id]) {
-      delete photos[id];
-      savePhotos(photos);
-    }
-    res.json({ id, photo: null });
-  } catch (error) {
-    console.error("Erro ao remover foto de perfil:", error);
-    res.status(500).json({ error: "Erro interno ao remover a foto." });
-  }
-});
-
 // List all users (collaborators)
 app.get("/api/users", requireAuth, async (req, res) => {
   try {
     const users = await loadUsers();
     const now = Date.now();
-    const photos = loadPhotos();
     const usersWithStatus = users.map(u => {
       // User is considered online if they had login/heartbeat activity recently
       const isOnline = isUserOnline(u.email, u.name, now);
@@ -1547,8 +1349,7 @@ app.get("/api/users", requireAuth, async (req, res) => {
         email: u.email,
         department: u.department,
         role: u.role,
-        isOnline,
-        ...(photos[u.id] ? { photo: photos[u.id] } : {})
+        isOnline
       };
     });
     res.json(usersWithStatus);
@@ -1631,50 +1432,24 @@ app.put("/api/users/:id", requireAuth, requireTech, async (req, res) => {
     }
 
     const currentUser = users[index];
-
-    if (role && role !== "colaborador" && role !== "tecnico") {
-      return res.status(400).json({ error: "Nível de acesso inválido." });
-    }
-
-    // Never let the last technician be demoted — nobody would be able to manage users anymore.
-    if (role === "colaborador" && currentUser.role === "tecnico" &&
-        users.filter(u => u.role === "tecnico").length <= 1) {
-      return res.status(400).json({ error: "Não é permitido rebaixar o único técnico de TI cadastrado." });
-    }
-
-    const passwordChanged = !!(password && String(password).trim() !== "");
     const updatedUser: User = {
       id,
       name: name || currentUser.name,
       email: email || currentUser.email,
-      password: passwordChanged ? hashPassword(password) : currentUser.password,
+      password: (password && password.trim() !== "") ? hashPassword(password) : currentUser.password,
       department: department || currentUser.department,
-      role: (role as "colaborador" | "tecnico") || currentUser.role,
-      // A password set by an admin is temporary: the user must pick their own at next login.
-      mustChangePassword: passwordChanged ? true : currentUser.mustChangePassword
+      role: (role as "colaborador" | "tecnico") || currentUser.role
     };
 
     users[index] = updatedUser;
     await saveUsers(users, updatedUser);
-
-    const loginChanged =
-      passwordChanged ||
-      updatedUser.email.toLowerCase() !== currentUser.email.toLowerCase() ||
-      updatedUser.role !== currentUser.role;
-    if (loginChanged) {
-      const header = req.headers.authorization || "";
-      const currentToken = header.startsWith("Bearer ") ? header.slice(7).trim() : undefined;
-      const isSelf = (req as any).authUser?.id === id;
-      revokeSessionsForUser(id, isSelf ? currentToken : undefined);
-    }
 
     const safeUser = {
       id: updatedUser.id,
       name: updatedUser.name,
       email: updatedUser.email,
       department: updatedUser.department,
-      role: updatedUser.role,
-      mustChangePassword: updatedUser.mustChangePassword
+      role: updatedUser.role
     };
 
     res.json(safeUser);
@@ -1709,12 +1484,6 @@ app.delete("/api/users/:id", requireAuth, requireTech, async (req, res) => {
 
     users.splice(index, 1);
     await saveUsers(users);
-
-    const photos = loadPhotos();
-    if (photos[id]) {
-      delete photos[id];
-      savePhotos(photos);
-    }
 
     res.json({ message: `Colaborador ${userToDelete.name} removido com sucesso.` });
   } catch (error) {
@@ -1764,11 +1533,6 @@ app.post("/api/tickets", requireAuth, async (req, res) => {
     }, 1000);
     const nextId = (maxId + 1).toString();
 
-    const createdIso = new Date().toISOString();
-    const initialEvents: SlaEvent[] = [];
-    // Classificação inicial (triagem local) — definição da prioridade, não uma "alteração".
-    addSlaEvent(initialEvents, { type: "priority_initial", by: "Sistema (triagem local)", source: "triagem_local", toPriority: triage.priority, suggestedPriority: triage.priority, suggestedAt: createdIso });
-
     const newTicket: Ticket = {
       id: nextId,
       title,
@@ -1787,7 +1551,6 @@ app.post("/api/tickets", requireAuth, async (req, res) => {
       aiPriority: "Analisando...",
       aiReasoning: "A inteligência artificial está analisando o seu chamado em segundo plano...",
       aiSuggestions: "Aguardando conclusão da análise do Gemini...",
-      slaEvents: initialEvents,
       screenshot: screenshot || undefined,
       projectDeadline: projectDeadline || undefined,
       attachments: attachments || undefined,
@@ -1820,18 +1583,7 @@ app.post("/api/tickets", requireAuth, async (req, res) => {
         
         if (ticketToUpdate) {
           ticketToUpdate.category = geminiTriage.category as Ticket["category"];
-          // Classificação inicial da IA = definição da prioridade (não é alteração). Mas se um técnico já
-          // alterou a prioridade manualmente enquanto a IA analisava, a decisão humana prevalece.
-          const aiEvents: SlaEvent[] = [...(ticketToUpdate.slaEvents || [])];
-          const manualPriority = aiEvents.some((e) => e.type === "priority_change");
-          const priorityBeforeAi = ticketToUpdate.priority;
-          if (!manualPriority) ticketToUpdate.priority = geminiTriage.priority as Ticket["priority"];
-          addSlaEvent(aiEvents, {
-            type: "priority_initial", by: "IA Triagem GRAN7 HELP", source: "ia",
-            fromPriority: priorityBeforeAi, toPriority: ticketToUpdate.priority, suggestedPriority: geminiTriage.priority, suggestedAt: new Date().toISOString(),
-            ...(manualPriority ? { reason: "Sugestão da IA não aplicada: a prioridade já havia sido alterada manualmente." } : {}),
-          });
-          ticketToUpdate.slaEvents = aiEvents;
+          ticketToUpdate.priority = geminiTriage.priority as Ticket["priority"];
           ticketToUpdate.aiCategory = geminiTriage.category;
           ticketToUpdate.aiPriority = geminiTriage.priority;
           ticketToUpdate.aiReasoning = geminiTriage.reasoning;
@@ -1843,8 +1595,7 @@ app.post("/api/tickets", requireAuth, async (req, res) => {
           if (geminiTriage.priority === "Urgente") newHoursToAdd = 2;
           else if (geminiTriage.priority === "Alta") newHoursToAdd = 8;
           else if (geminiTriage.priority === "Média") newHoursToAdd = 24;
-          // slaLimit é um campo LEGADO (horas corridas), mantido só por compatibilidade; o SLA oficial vem de src/lib/sla.
-          if (!manualPriority) ticketToUpdate.slaLimit = new Date(new Date(ticketToUpdate.createdAt).getTime() + 3600000 * newHoursToAdd).toISOString();
+          ticketToUpdate.slaLimit = new Date(new Date(ticketToUpdate.createdAt).getTime() + 3600000 * newHoursToAdd).toISOString();
 
           // Update systemic comments
           ticketToUpdate.comments = ticketToUpdate.comments.map(c => {
@@ -1919,7 +1670,7 @@ function formatDuration(ms: number): string {
 app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
-    const { status, priority, category, assignedTo, projectDeadline, requesterName, requesterDepartment, pauseReason, reopenReason, reopenCategory } = req.body;
+    const { status, priority, category, assignedTo, projectDeadline, requesterName, requesterDepartment } = req.body;
     // Server-verified identity — not something the client can spoof via the body anymore.
     const requesterUser: string = (req as any).authUser.name;
 
@@ -1967,39 +1718,6 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
       }
     }
 
-    // SLA: "Aguardando Solicitante" só é uma espera legítima se for pedida por um técnico,
-    // o chamado estiver em atendimento por alguém e ainda não estiver encerrado.
-    const wantsWaiting = status === WAITING_STATUS && status !== oldTicket.status;
-    if (wantsWaiting) {
-      if ((req as any).authUser.role !== "tecnico") {
-        return res.status(403).json({ error: "Apenas técnicos podem colocar o chamado em espera pelo solicitante." });
-      }
-      if (FINAL_STATUSES.includes(oldTicket.status)) {
-        return res.status(400).json({ error: "Chamado encerrado não pode aguardar o solicitante. Reabra-o primeiro." });
-      }
-      const willHaveTech = assignedTo !== undefined ? !!assignedTo : !!oldTicket.assignedTo;
-      if (!willHaveTech) {
-        return res.status(400).json({ error: "Atribua um técnico ao chamado antes de aguardar o solicitante." });
-      }
-    }
-    // Reabertura (final → não final): motivo descritivo e categoria são obrigatórios e ficam auditados.
-    const wantsReopen = status !== undefined && status !== oldTicket.status && FINAL_STATUSES.includes(oldTicket.status) && !FINAL_STATUSES.includes(status);
-    const reopenText = typeof reopenReason === "string" ? reopenReason.trim() : "";
-    if (wantsReopen) {
-      const actor = (req as any).authUser;
-      if (actor.role !== "tecnico" && actor.name !== oldTicket.requesterName) {
-        return res.status(403).json({ error: "Apenas técnicos ou o solicitante podem reabrir o chamado." });
-      }
-      if (!REOPEN_CATEGORIES.some((c) => c.value === reopenCategory)) {
-        return res.status(400).json({ error: "Informe a categoria da reabertura." });
-      }
-      if (reopenText.length < REOPEN_MIN_REASON_LENGTH) {
-        return res.status(400).json({ error: `Descreva o motivo da reabertura (mínimo de ${REOPEN_MIN_REASON_LENGTH} caracteres).` });
-      }
-    }
-    const slaEvents: SlaEvent[] = [...(oldTicket.slaEvents || [])];
-    const wasPaused = isSlaPaused(oldTicket);
-
     let changeLog: string[] = [];
 
     if (requesterName && requesterName !== oldTicket.requesterName) {
@@ -2025,27 +1743,6 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
       updatedTicket.status = status;
       changeLog.push(`Status alterado de **${oldTicket.status}** para **${status}**`);
 
-      if (wantsWaiting && !wasPaused) {
-        const reason = (typeof pauseReason === "string" && pauseReason.trim()) || "Aguardando resposta do solicitante";
-        addSlaEvent(slaEvents, { type: "pause", by: requesterUser, reason: reason.slice(0, 300), fromStatus: oldTicket.status, toStatus: status });
-        changeLog.push(`SLA de resolução pausado: **${reason.slice(0, 300)}**`);
-      } else if (wasPaused && status !== WAITING_STATUS) {
-        addSlaEvent(slaEvents, { type: "resume", by: requesterUser, trigger: FINAL_STATUSES.includes(status) ? "ticket_resolved" : "manual_status_change", toStatus: status });
-        changeLog.push(`SLA de resolução retomado (mudança de status)`);
-      }
-
-      // Resolução: a PRIMEIRA grava o SLA original (snapshot congelado). Resoluções seguintes
-      // (após reabertura) só encerram o ciclo de correção — o SLA original nunca é recalculado.
-      if (FINAL_STATUSES.includes(status) && !FINAL_STATUSES.includes(oldTicket.status)) {
-        const nowMs = Date.now();
-        const isFirst = computeTicketSla({ ...oldTicket, slaEvents } as any, nowMs).resolution.resolvedAt === null;
-        const snapshot = isFirst ? buildResolutionSnapshot({ ...oldTicket, slaEvents } as any, nowMs) : null;
-        addSlaEvent(slaEvents, { type: "resolve", by: requesterUser, fromStatus: oldTicket.status, toStatus: status, first: !!snapshot, ...(snapshot ? { snapshot } : {}) });
-      } else if (wantsReopen) {
-        addSlaEvent(slaEvents, { type: "reopen", by: requesterUser, fromStatus: oldTicket.status, toStatus: status, reason: reopenText.slice(0, 500), category: reopenCategory });
-        changeLog.push(`Chamado reaberto (${REOPEN_CATEGORIES.find((c) => c.value === reopenCategory)?.label}): **${reopenText.slice(0, 500)}**`);
-      }
-
       if (status === "Resolvido") {
         // Find the oldest assignment comment to calculate duration of the service
         const firstAssignmentComment = oldTicket.comments.find(c => 
@@ -2067,9 +1764,6 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
     if (priority && priority !== oldTicket.priority) {
       updatedTicket.priority = priority;
       changeLog.push(`Prioridade alterada de **${oldTicket.priority}** para **${priority}**`);
-      // Auditoria: guarda quem mudou, de/para e as violações já ocorridas (que nunca são apagadas).
-      // O relógio NÃO reinicia: o tempo útil consumido continua valendo (regra provisória).
-      addSlaEvent(slaEvents, { type: "priority_change", by: requesterUser, fromPriority: oldTicket.priority, toPriority: priority, breached: breachesAt({ ...oldTicket, slaEvents } as any, Date.now()) });
       
       // Recalculate SLA based on new priority
       let hoursToAdd = 48;
@@ -2116,7 +1810,6 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
 
     if (changeLog.length > 0) {
       updatedTicket.updatedAt = new Date().toISOString();
-      if (slaEvents.length !== (oldTicket.slaEvents || []).length) updatedTicket.slaEvents = slaEvents;
       
       // Append system message about the changes
       updatedTicket.comments.push({
@@ -2173,29 +1866,10 @@ app.post("/api/tickets/:id/comments", requireAuth, async (req, res) => {
     ticket.comments.push(newComment);
     ticket.updatedAt = new Date().toISOString();
 
-    // SLA: a resposta do SOLICITANTE (sessão autenticada, nunca IA/sistema) retoma a contagem.
-    if (authorRole === "colaborador" && authorName === ticket.requesterName && ticket.status === WAITING_STATUS && isSlaPaused(ticket)) {
-      const events: SlaEvent[] = [...(ticket.slaEvents || [])];
-      const pauseEvent = [...events].reverse().find((e) => e.type === "pause");
-      const back = pauseEvent?.fromStatus && !FINAL_STATUSES.includes(pauseEvent.fromStatus) && pauseEvent.fromStatus !== WAITING_STATUS ? pauseEvent.fromStatus : "Em Atendimento";
-      addSlaEvent(events, { type: "resume", by: authorName, trigger: "requester_reply", commentId: newComment.id, toStatus: back });
-      ticket.slaEvents = events;
-      ticket.status = back as Ticket["status"];
-      ticket.comments.push({
-        id: `sys-log-${Date.now()}-r`,
-        authorName: "Sistema GRAN7 HELP",
-        authorRole: "system",
-        content: `Status alterado de **${WAITING_STATUS}** para **${back}**
-SLA de resolução retomado: resposta do solicitante`,
-        timestamp: new Date().toISOString(),
-      });
-    }
-
     tickets[index] = ticket;
     await saveTickets(tickets, ticket);
 
-    // `ticket` permite ao cliente adotar o estado oficial (status/SLA) calculado aqui.
-    res.status(201).json({ ...newComment, ticket });
+    res.status(201).json(newComment);
   } catch (error) {
     console.error("Erro ao adicionar comentário:", error);
     res.status(500).json({ error: "Erro interno ao adicionar comentário." });
@@ -2285,11 +1959,8 @@ const isProduction = process.env.NODE_ENV === "production" ||
 if (!isProduction) {
   const startVite = async () => {
     const { createServer: createViteServer } = await import("vite");
-    // O canal de atualização ao vivo (HMR) do Vite usa uma porta fixa (24678) que colide com qualquer outro
-    // Vite aberto. Fora da porta padrão, derivamos uma porta própria (PORT + 20000) para cada instância.
-    const hmrPort = typeof PORT === "number" && PORT !== 3000 && PORT < 45000 ? PORT + 20000 : undefined;
     const vite = await createViteServer({
-      server: { middlewareMode: true, ...(hmrPort ? { hmr: { port: hmrPort } } : {}) },
+      server: { middlewareMode: true },
       appType: "spa",
     });
     app.use(vite.middlewares);

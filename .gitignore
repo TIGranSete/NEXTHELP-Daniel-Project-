@@ -10,7 +10,6 @@ coverage/
 # Local Database and Cache files
 *-local.json
 active-users.json
-user-photos.json
 sessions.json
 users-db.json
 tickets-db.json
