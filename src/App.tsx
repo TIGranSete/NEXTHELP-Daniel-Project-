@@ -705,7 +705,7 @@ export default function App() {
         await fetchTickets();
         await fetchUsers();
         fetchDbStatus();
-        alert(`Sincronização concluída com sucesso! ${data.ticketsCount} chamados e ${data.usersCount} colaboradores foram importados do Supabase e salvos localmente.`);
+        alert(`Sincronização concluída com sucesso! ${data.ticketsCount} chamados e ${data.usersCount} colaboradores foram carregados do Supabase.`);
         setTimeout(() => setSyncingDb("idle"), 3000);
       } else {
         const errData = await response.json();
@@ -1078,11 +1078,19 @@ export default function App() {
         })
       });
 
+      const contentType = response.headers.get("content-type");
+      const isJson = !!contentType && contentType.includes("application/json");
       if (response.ok) {
-        const contentType = response.headers.get("content-type");
-        if (contentType && contentType.includes("application/json")) {
+        if (isJson) {
           createdTicket = await response.json();
         }
+      } else if (isJson) {
+        // O servidor respondeu e recusou (ex.: banco de dados indisponível): o chamado NÃO foi salvo.
+        // Não simulamos sucesso; o formulário continua aberto para o usuário tentar de novo.
+        const errData = await response.json().catch(() => null);
+        alert(errData?.error || "Não foi possível registrar o chamado. Tente novamente.");
+        setIsSubmittingTicket(false);
+        return;
       }
     } catch (error) {
       console.warn("Erro ao enviar chamado para API, criando localmente com sincronização Supabase:", error);
@@ -1330,7 +1338,7 @@ export default function App() {
     saveTicketToSupabase(updatedTicket).catch(e => console.warn("Erro ao salvar comentário no Supabase pelo navegador:", e));
 
     try {
-      await apiFetch(`/api/tickets/${selectedTicketId}/comments`, {
+      const res = await apiFetch(`/api/tickets/${selectedTicketId}/comments`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1341,6 +1349,10 @@ export default function App() {
           attachmentName: commentAttachmentName || undefined
         })
       });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        alert(errData?.error || "Não foi possível salvar a mensagem no chamado. Tente novamente.");
+      }
     } catch (error) {
       console.warn("Erro ao enviar comentário para API:", error);
     }
@@ -2362,7 +2374,7 @@ export default function App() {
                 </div>
 
                 <div className="pt-4 border-t border-default/50 mt-4 text-[10px] text-secondary leading-tight">
-                  Os arquivos <code className="text-emerald-400 font-mono">tickets-db.json</code> e <code className="text-emerald-400 font-mono">users-db.json</code> mantêm seus dados seguros no servidor.
+                  Os chamados são salvos somente no banco de dados (Supabase). O arquivo <code className="text-emerald-400 font-mono">users-db.json</code> guarda apenas os colaboradores no servidor.
                 </div>
               </div>
 
@@ -2405,7 +2417,7 @@ export default function App() {
                     <div>
                       <h5 className="text-xs font-bold text-primary uppercase tracking-wider">Exportar Local → Supabase (Push)</h5>
                       <p className="text-[11px] text-secondary mt-1.5 leading-relaxed">
-                        Envia todos os chamados e colaboradores salvos localmente para o banco de dados do Supabase. Use após configurar um novo banco ou resolver quedas de conexão.
+                        Envia os colaboradores salvos localmente para o Supabase e migra para o banco os chamados que tenham ficado no antigo arquivo tickets-db-local.json. Use após configurar um novo banco.
                       </p>
                     </div>
                   </div>
@@ -2453,7 +2465,7 @@ export default function App() {
                   <div className="pt-6">
                     <button
                       onClick={() => {
-                        if (confirm("Aviso: Esta ação irá sobrescrever todos os chamados e colaboradores salvos localmente com os dados armazenados no Supabase. Deseja prosseguir?")) {
+                        if (confirm("Aviso: Esta ação irá sobrescrever os colaboradores salvos localmente com os dados armazenados no Supabase (os chamados já são lidos direto do banco). Deseja prosseguir?")) {
                           handlePullSync();
                         }
                       }}

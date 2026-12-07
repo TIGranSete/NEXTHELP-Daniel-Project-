@@ -193,6 +193,7 @@ export interface Ticket {
   requesterName: string;
   requesterDepartment: string;
   assignedTo: string | null;
+  firstAssignedTo?: string | null;
   createdAt: string;
   updatedAt: string;
   slaLimit: string;
@@ -286,6 +287,7 @@ function mapTicketFromSupabase(row: any): Ticket {
   let screenshot: string | undefined = undefined;
   let projectDeadline: string | undefined = row.project_deadline || undefined;
   let attachments: any[] = [];
+  let firstAssignedTo: string | null = null;
 
   if (row.comments) {
     let parsedComments: any[] = [];
@@ -324,11 +326,18 @@ function mapTicketFromSupabase(row: any): Ticket {
       }
     }
 
+    // Primeiro técnico atribuído (meta-comentário: sem alterar o schema)
+    const firstAssignedMeta = parsedComments.find((c: any) => c.id === "first-assigned-meta");
+    if (firstAssignedMeta && firstAssignedMeta.content) {
+      firstAssignedTo = firstAssignedMeta.content;
+    }
+
     comments = parsedComments.filter(
       (c: any) =>
         c.id !== "screenshot-meta" &&
         c.id !== "project-deadline-meta" &&
-        c.id !== "attachments-meta"
+        c.id !== "attachments-meta" &&
+        c.id !== "first-assigned-meta"
     );
   }
 
@@ -342,6 +351,7 @@ function mapTicketFromSupabase(row: any): Ticket {
     requesterName: row.requester_name || "",
     requesterDepartment: row.requester_department || "",
     assignedTo: row.assigned_to || null,
+    firstAssignedTo,
     createdAt: row.created_at || new Date().toISOString(),
     updatedAt: row.updated_at || new Date().toISOString(),
     slaLimit: row.sla_limit || new Date().toISOString(),
@@ -374,6 +384,15 @@ function mapTicketToSupabase(ticket: Ticket) {
       authorName: "Sistema",
       authorRole: "system",
       content: ticket.projectDeadline,
+      timestamp: new Date().toISOString()
+    });
+  }
+  if (ticket.firstAssignedTo) {
+    commentsToSave.push({
+      id: "first-assigned-meta",
+      authorName: "Sistema",
+      authorRole: "system",
+      content: ticket.firstAssignedTo,
       timestamp: new Date().toISOString()
     });
   }
@@ -557,6 +576,30 @@ export async function saveSupabaseTicket(ticket: Ticket): Promise<boolean> {
   } catch (err) {
     console.error("Erro ao salvar chamado no Supabase:", err);
     return false;
+  }
+}
+
+// Cria um chamado NOVO. Diferente do upsert, nunca sobrescreve um chamado existente: se o id já
+// estiver em uso (outra instância criou o mesmo número ao mesmo tempo), retorna "duplicate" para o
+// chamador gerar outro número em vez de apagar o chamado alheio.
+export async function insertSupabaseTicket(ticket: Ticket): Promise<"ok" | "duplicate" | "error"> {
+  const client = getSupabaseClient();
+  if (!client) return "error";
+
+  try {
+    const payload = mapTicketToSupabase(ticket);
+    const { error } = await withTimeout(
+      client.from("tickets").insert(payload),
+      5000
+    );
+    if (error) {
+      if ((error as any).code === "23505") return "duplicate";
+      throw error;
+    }
+    return "ok";
+  } catch (err) {
+    console.error("Erro ao criar chamado no Supabase:", err);
+    return "error";
   }
 }
 

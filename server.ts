@@ -29,18 +29,17 @@ import {
   getSupabaseTickets,
   saveSupabaseTicket,
   deleteSupabaseTicket,
+  insertSupabaseTicket,
   seedSupabaseData,
   SUPABASE_SQL_SCHEMA,
   getSupabaseClient,
   getBackendConfig
 } from "./supabase-db";
 
-// Fallback defaults if users-db.json or tickets-db.json are not found
+// Fallback defaults if users-db.json is not found
 const DEFAULT_INITIAL_USERS: any[] = [];
 
-const DEFAULT_INITIAL_TICKETS: any[] = [];
-
-// Dynamically read initial users and tickets configuration at runtime to avoid build errors on Vercel
+// Dynamically read initial users configuration at runtime to avoid build errors on Vercel
 let initialUsers: any[] = [];
 try {
   const usersPath = path.join(process.cwd(), "users-db.json");
@@ -54,19 +53,6 @@ if (!initialUsers || initialUsers.length === 0) {
   initialUsers = DEFAULT_INITIAL_USERS;
 }
 
-let initialTickets: any[] = [];
-try {
-  const ticketsPath = path.join(process.cwd(), "tickets-db.json");
-  if (fs.existsSync(ticketsPath)) {
-    initialTickets = JSON.parse(fs.readFileSync(ticketsPath, "utf-8"));
-  }
-} catch (err) {
-  console.warn("Failed to load initial tickets in server.ts:", err);
-}
-if (!initialTickets || initialTickets.length === 0) {
-  initialTickets = DEFAULT_INITIAL_TICKETS;
-}
-
 const app = express();
 
 // Detect if running inside the AI Studio sandbox.
@@ -77,7 +63,8 @@ const PORT: string | number = (!isAIStudio && process.env.PORT)
   ? (isNaN(Number(process.env.PORT)) ? process.env.PORT : Number(process.env.PORT))
   : 3000;
 const isServerless = !!process.env.VERCEL || !!process.env.AWS_LAMBDA_FUNCTION_NAME;
-const DB_FILE = isServerless ? path.join(os.tmpdir(), "tickets-db-local.json") : path.join(process.cwd(), "tickets-db-local.json");
+// Arquivo LEGADO: chamados agora vivem só no banco. Ele só é lido (nunca escrito) pela migração em POST /api/supabase/sync.
+const LEGACY_TICKETS_FILE = isServerless ? path.join(os.tmpdir(), "tickets-db-local.json") : path.join(process.cwd(), "tickets-db-local.json");
 const USERS_FILE = isServerless ? path.join(os.tmpdir(), "users-db-local.json") : path.join(process.cwd(), "users-db-local.json");
 
 // Shared file to track active users across processes (e.g. Hostinger cluster/PM2)
@@ -355,181 +342,160 @@ let lastUsersCacheTime = 0;
 
 const CACHE_TTL_MS = 15000; // 15 seconds Cache TTL
 
-// Helper to load/save database
-let isRevalidatingTickets = false;
+// ── Chamados: o banco de dados (Supabase) é a ÚNICA fonte de verdade ──
+// Chamados NÃO são mais gravados em arquivo .json. Toda leitura vem do banco e uma gravação só é
+// considerada concluída depois que o banco confirma. Se o banco estiver fora do ar ou não configurado,
+// a operação falha com um erro claro (HTTP 503) em vez de salvar numa cópia local que divergiria do banco.
+// O cache em memória (CACHE_TTL_MS) existe só para não reler a tabela inteira a cada listagem.
 
-// Helper to load local tickets from file synchronously
-function getLocalTickets(): Ticket[] {
+class TicketStoreError extends Error {
+  readonly status = 503;
+  constructor(message: string) {
+    super(message);
+    this.name = "TicketStoreError";
+  }
+}
+
+function assertTicketStoreConfigured() {
+  if (!isSupabaseConfigured()) {
+    throw new TicketStoreError(
+      "Banco de dados de chamados não configurado. Defina SUPABASE_URL e SUPABASE_KEY nas variáveis de ambiente do servidor (.env.local)."
+    );
+  }
+}
+
+/** Responde com o erro do banco de chamados, se for o caso. Retorna true se respondeu. */
+function sendTicketStoreError(res: express.Response, error: unknown): boolean {
+  if (error instanceof TicketStoreError) {
+    res.status(error.status).json({ error: error.message });
+    return true;
+  }
+  return false;
+}
+
+let ticketsFetchInFlight: Promise<Ticket[]> | null = null;
+
+async function fetchTicketsFromDb(): Promise<Ticket[]> {
+  assertTicketStoreConfigured();
+  // Várias requisições simultâneas compartilham a mesma leitura do banco.
+  if (!ticketsFetchInFlight) {
+    ticketsFetchInFlight = (async () => {
+      const remote = await getSupabaseTickets();
+      if (remote === null) {
+        cachedTickets = null;
+        throw new TicketStoreError("Não foi possível ler os chamados do banco de dados. Tente novamente em instantes.");
+      }
+      cachedTickets = remote as Ticket[];
+      lastTicketsCacheTime = Date.now();
+      return cachedTickets;
+    })().finally(() => {
+      ticketsFetchInFlight = null;
+    });
+  }
+  return ticketsFetchInFlight;
+}
+
+/**
+ * Lê os chamados do banco. `fresh: true` ignora o cache — usado antes de qualquer gravação, para
+ * nunca sobrescrever no banco uma alteração feita por outra instância/requisição nos últimos segundos.
+ */
+async function loadTickets(options: { fresh?: boolean } = {}): Promise<Ticket[]> {
+  assertTicketStoreConfigured();
+  const cacheIsFresh = cachedTickets !== null && Date.now() - lastTicketsCacheTime < CACHE_TTL_MS;
+  if (!options.fresh && cacheIsFresh) return cachedTickets as Ticket[];
+  return fetchTicketsFromDb();
+}
+
+function putTicketInCache(ticket: Ticket) {
+  if (cachedTickets === null) return;
+  const i = cachedTickets.findIndex((t) => t.id === ticket.id);
+  if (i === -1) cachedTickets.push(ticket);
+  else cachedTickets[i] = ticket;
+}
+
+/** Grava um chamado existente no banco. Lança TicketStoreError se o banco não confirmar. */
+async function saveTicket(ticket: Ticket): Promise<void> {
+  assertTicketStoreConfigured();
+  const ok = await saveSupabaseTicket(ticket as any);
+  if (!ok) {
+    // A cópia em memória pode já conter a alteração que NÃO foi gravada: descarta para reler do banco.
+    cachedTickets = null;
+    throw new TicketStoreError("Não foi possível salvar o chamado no banco de dados. Nenhuma alteração foi gravada; tente novamente.");
+  }
+  putTicketInCache(ticket);
+}
+
+/**
+ * Cria um chamado novo no banco com o próximo número livre. Usa INSERT (nunca upsert): se outra
+ * requisição pegou o mesmo número ao mesmo tempo, relê o banco e tenta o número seguinte.
+ */
+async function createTicketInDb(build: (id: string) => Ticket): Promise<Ticket> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const tickets = await loadTickets({ fresh: true });
+    const maxId = tickets.reduce((max, t) => {
+      if (!t || !t.id) return max;
+      const idNum = parseInt(t.id);
+      return isNaN(idNum) ? max : Math.max(max, idNum);
+    }, 1000);
+    const ticket = build((maxId + 1).toString());
+
+    const result = await insertSupabaseTicket(ticket as any);
+    if (result === "ok") {
+      putTicketInCache(ticket);
+      return ticket;
+    }
+    if (result === "error") {
+      throw new TicketStoreError("Não foi possível registrar o chamado no banco de dados. Tente novamente em instantes.");
+    }
+    console.warn(`[Chamados] Número #${ticket.id} já em uso no banco; tentando o próximo.`);
+  }
+  throw new TicketStoreError("Não foi possível gerar um número livre para o chamado. Tente novamente.");
+}
+
+async function deleteTicketFromDb(id: string): Promise<void> {
+  assertTicketStoreConfigured();
+  const ok = await deleteSupabaseTicket(id);
+  if (!ok) {
+    throw new TicketStoreError("Não foi possível excluir o chamado do banco de dados. Tente novamente.");
+  }
+  if (cachedTickets !== null) cachedTickets = cachedTickets.filter((t) => t.id !== id);
+}
+
+/**
+ * Lê o antigo arquivo `tickets-db-local.json` (de quando os chamados eram salvos em arquivo), só para
+ * a migração única feita por POST /api/supabase/sync. Nada mais lê ou escreve esse arquivo.
+ */
+function readLegacyTicketsFile(): Ticket[] {
   try {
-    if (fs.existsSync(DB_FILE)) {
-      const data = fs.readFileSync(DB_FILE, "utf-8").trim();
+    if (fs.existsSync(LEGACY_TICKETS_FILE)) {
+      const data = fs.readFileSync(LEGACY_TICKETS_FILE, "utf-8").trim();
       if (data) {
         const parsed = JSON.parse(data);
-        if (Array.isArray(parsed)) {
-          return parsed;
-        }
+        if (Array.isArray(parsed)) return parsed;
       }
     }
   } catch (e) {
-    console.error("Erro ao ler chamados locais:", e);
+    console.error("Erro ao ler o arquivo legado de chamados:", e);
   }
   return [];
 }
 
-// Merge function to reconcile local and remote tickets, prioritizing the one with the newest updatedAt timestamp
-function mergeTickets(local: Ticket[], remote: Ticket[]): Ticket[] {
-  const mergedMap = new Map<string, Ticket>();
-  
-  // 1. Put all remote tickets in the map first
-  for (const t of remote) {
-    if (t && t.id) {
-      mergedMap.set(t.id, t);
-    }
-  }
-
-  // 2. Override with local tickets if local ticket has a newer updatedAt
-  for (const t of local) {
+/** Chamados do arquivo legado que faltam no banco ou que estão mais novos lá do que no banco. */
+function legacyTicketsToMigrate(legacy: Ticket[], db: Ticket[]): Ticket[] {
+  const byId = new Map(db.map((t) => [t.id, t]));
+  const result: Ticket[] = [];
+  for (const t of legacy) {
     if (!t || !t.id) continue;
-    const remoteT = mergedMap.get(t.id);
-    if (!remoteT) {
-      mergedMap.set(t.id, t);
-    } else {
-      const localTime = new Date(t.updatedAt || t.createdAt || 0).getTime();
-      const remoteTime = new Date(remoteT.updatedAt || remoteT.createdAt || 0).getTime();
-      if (localTime > remoteTime) {
-        mergedMap.set(t.id, t);
-        console.log(`[Supabase Sync] Chamado #${t.id} local é mais recente (${t.updatedAt}) que o Supabase (${remoteT.updatedAt}). Preservando alteração local.`);
-        // Lazy background update to Supabase to self-heal
-        saveSupabaseTicket(t).catch(err => console.error(`[Supabase Sync BG] Erro ao sincronizar chamado #${t.id} mais novo no Supabase:`, err));
-      }
+    const dbT = byId.get(t.id);
+    if (!dbT) {
+      result.push(t);
+      continue;
     }
+    const legacyTime = new Date(t.updatedAt || t.createdAt || 0).getTime();
+    const dbTime = new Date(dbT.updatedAt || dbT.createdAt || 0).getTime();
+    if (legacyTime > dbTime) result.push(t);
   }
-
-  return Array.from(mergedMap.values());
-}
-
-// Helper to load/save database
-async function loadTickets(): Promise<Ticket[]> {
-  const now = Date.now();
-  const localTickets = getLocalTickets();
-
-  // If Supabase is configured and healthy, and we have no cache or it is stale, try to fetch synchronously first
-  if (isSupabaseConfigured() && isSupabaseHealthy() && (cachedTickets === null || now - lastTicketsCacheTime >= CACHE_TTL_MS)) {
-    try {
-      const remoteTickets = await getSupabaseTickets();
-      if (remoteTickets !== null && Array.isArray(remoteTickets)) {
-        const merged = mergeTickets(localTickets, remoteTickets);
-        try {
-          fs.writeFileSync(DB_FILE, JSON.stringify(merged, null, 2), "utf-8");
-        } catch (e) {}
-        cachedTickets = merged;
-        lastTicketsCacheTime = now;
-        return merged;
-      }
-    } catch (error) {
-      console.warn("Erro ao carregar chamados do Supabase em tempo real, tentando ler cache local:", error);
-    }
-  }
-
-  // If we have cached tickets in memory
-  if (cachedTickets !== null) {
-    // If cache is still fresh, just return it
-    if (now - lastTicketsCacheTime < CACHE_TTL_MS) {
-      return cachedTickets;
-    }
-
-    // Cache is stale. Trigger background revalidation if not already running
-    if (isSupabaseConfigured() && isSupabaseHealthy() && !isRevalidatingTickets) {
-      isRevalidatingTickets = true;
-      getSupabaseTickets()
-        .then((remoteTickets) => {
-          if (remoteTickets !== null && Array.isArray(remoteTickets)) {
-            const currentLocal = getLocalTickets();
-            const merged = mergeTickets(currentLocal, remoteTickets);
-            try {
-              fs.writeFileSync(DB_FILE, JSON.stringify(merged, null, 2), "utf-8");
-            } catch (e) {}
-            cachedTickets = merged;
-            lastTicketsCacheTime = Date.now();
-          }
-        })
-        .catch((error) => {
-          console.warn("Erro na revalidação em segundo plano dos chamados do Supabase:", error);
-        })
-        .finally(() => {
-          isRevalidatingTickets = false;
-        });
-    }
-
-    // Return stale memory cache immediately
-    return cachedTickets;
-  }
-
-  // If memory cache is null, use localTickets as baseline
-  if (localTickets.length > 0) {
-    cachedTickets = localTickets;
-    lastTicketsCacheTime = now;
-
-    // Trigger background revalidation to update memory & file
-    if (isSupabaseConfigured() && isSupabaseHealthy() && !isRevalidatingTickets) {
-      isRevalidatingTickets = true;
-      getSupabaseTickets()
-        .then((remoteTickets) => {
-          if (remoteTickets !== null && Array.isArray(remoteTickets)) {
-            const currentLocal = getLocalTickets();
-            const merged = mergeTickets(currentLocal, remoteTickets);
-            try {
-              fs.writeFileSync(DB_FILE, JSON.stringify(merged, null, 2), "utf-8");
-            } catch (e) {}
-            cachedTickets = merged;
-            lastTicketsCacheTime = Date.now();
-          }
-        })
-        .catch((error) => {
-          console.warn("Erro na revalidação em segundo plano dos chamados do Supabase:", error);
-        })
-        .finally(() => {
-          isRevalidatingTickets = false;
-        });
-    }
-    return localTickets;
-  }
-
-  // Fallback to static seed data if empty
-  if (cachedTickets === null) {
-    cachedTickets = JSON.parse(JSON.stringify(initialTickets)) as any as Ticket[];
-    lastTicketsCacheTime = now;
-  }
-
-  return cachedTickets;
-}
-
-async function saveTickets(tickets: Ticket[], singleChangedTicket?: Ticket) {
-  // Update in-memory cache immediately
-  cachedTickets = tickets;
-  lastTicketsCacheTime = Date.now();
-
-  try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(tickets, null, 2), "utf-8");
-  } catch (error) {
-    console.error("Erro ao salvar banco de dados de chamados local:", error);
-  }
-
-  if (isSupabaseConfigured() && isSupabaseHealthy()) {
-    try {
-      if (singleChangedTicket) {
-        // High-performance selective sync for the changed ticket only
-        await saveSupabaseTicket(singleChangedTicket);
-      } else {
-        // Fallback full sync when no specific ticket is specified
-        for (const ticket of tickets) {
-          await saveSupabaseTicket(ticket);
-        }
-      }
-    } catch (error) {
-      console.error("Erro ao sincronizar chamados com o Supabase:", error);
-    }
-  }
+  return result;
 }
 
 // Helper to load/save users database
@@ -1009,17 +975,35 @@ app.post("/api/supabase/sync", requireAuth, requireTech, async (req, res) => {
       return res.status(400).json({ error: connection.error || "Supabase não pôde se conectar." });
     }
 
-    // Load local data and seed Supabase
+    // Usuários: envia a base local para o Supabase (inalterado).
     const localUsers = await loadUsers();
-    const localTickets = await loadTickets();
-
-    const success = await seedSupabaseData(localUsers, localTickets);
-    if (success) {
-      res.json({ message: "Dados sincronizados com sucesso para o Supabase!" });
-    } else {
-      res.status(500).json({ error: "Erro ao tentar sincronizar e persistir dados no Supabase. Verifique se as tabelas existem." });
+    const success = await seedSupabaseData(localUsers, []);
+    if (!success) {
+      return res.status(500).json({ error: "Erro ao tentar sincronizar e persistir dados no Supabase. Verifique se as tabelas existem." });
     }
+
+    // Chamados já vivem só no banco. Aqui só migramos, uma única vez, o que tiver ficado no antigo
+    // arquivo tickets-db-local.json e ainda não estiver no banco (ou estiver mais novo no arquivo).
+    const dbTickets = await loadTickets({ fresh: true });
+    const toMigrate = legacyTicketsToMigrate(readLegacyTicketsFile(), dbTickets);
+    let migrated = 0;
+    for (const t of toMigrate) {
+      if (await saveSupabaseTicket(t as any)) migrated++;
+    }
+    cachedTickets = null; // relê do banco na próxima listagem
+    const failed = toMigrate.length - migrated;
+    if (failed > 0) {
+      return res.status(500).json({ error: `${failed} chamado(s) do arquivo antigo não puderam ser gravados no banco. Tente novamente.` });
+    }
+
+    res.json({
+      message: migrated > 0
+        ? `Dados sincronizados com sucesso para o Supabase! ${migrated} chamado(s) do arquivo antigo foram migrados para o banco.`
+        : "Dados sincronizados com sucesso para o Supabase!",
+      migratedTickets: migrated
+    });
   } catch (error: any) {
+    if (sendTicketStoreError(res, error)) return;
     res.status(500).json({ error: error.message || "Erro desconhecido durante sincronização." });
   }
 });
@@ -1055,8 +1039,8 @@ app.post("/api/supabase/pull", requireAuth, requireTech, async (req, res) => {
     lastTicketsCacheTime = Date.now();
 
     try {
+      // Só usuários vão para o disco; chamados ficam apenas no banco.
       fs.writeFileSync(USERS_FILE, JSON.stringify(securedUsers, null, 2), "utf-8");
-      fs.writeFileSync(DB_FILE, JSON.stringify(supabaseTickets, null, 2), "utf-8");
     } catch (fsError) {
       console.warn("Não foi possível salvar os dados importados no disco local:", fsError);
     }
@@ -1495,12 +1479,14 @@ app.delete("/api/users/:id", requireAuth, requireTech, async (req, res) => {
 // List all tickets
 app.get("/api/tickets", requireAuth, async (req, res) => {
   try {
-    const tickets = await loadTickets();
+    // Copia antes de ordenar para não reordenar o cache compartilhado.
+    const tickets = [...(await loadTickets())];
     // Sort by createdAt descending
     tickets.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     res.json(tickets);
   } catch (error) {
     console.error("Erro ao listar chamados:", error);
+    if (sendTicketStoreError(res, error)) return;
     res.status(500).json({ error: "Erro interno ao carregar chamados." });
   }
 });
@@ -1523,18 +1509,9 @@ app.post("/api/tickets", requireAuth, async (req, res) => {
     else if (triage.priority === "Alta") hoursToAdd = 8;
     else if (triage.priority === "Média") hoursToAdd = 24;
 
-    const tickets = await loadTickets();
-    
-    // Find next ID safely (robust against missing or corrupted fields)
-    const maxId = tickets.reduce((max, t) => {
-      if (!t || !t.id) return max;
-      const idNum = parseInt(t.id);
-      return isNaN(idNum) ? max : Math.max(max, idNum);
-    }, 1000);
-    const nextId = (maxId + 1).toString();
-
-    const newTicket: Ticket = {
-      id: nextId,
+    // O número do chamado é definido por createTicketInDb, que grava direto no banco.
+    const newTicket = await createTicketInDb((id): Ticket => ({
+      id,
       title,
       description,
       category: triage.category as Ticket["category"],
@@ -1563,10 +1540,8 @@ app.post("/api/tickets", requireAuth, async (req, res) => {
           timestamp: new Date().toISOString(),
         },
       ],
-    };
-
-    tickets.push(newTicket);
-    await saveTickets(tickets, newTicket);
+    }));
+    const nextId = newTicket.id;
 
     // Return the ticket immediately to the user! No waiting!
     res.status(201).json(newTicket);
@@ -1578,7 +1553,7 @@ app.post("/api/tickets", requireAuth, async (req, res) => {
         const geminiTriage = await triageWithGemini(title, description, screenshot);
         
         // Load latest tickets to update with AI results
-        const currentTickets = await loadTickets();
+        const currentTickets = await loadTickets({ fresh: true });
         const ticketToUpdate = currentTickets.find(t => t.id === nextId);
         
         if (ticketToUpdate) {
@@ -1609,14 +1584,14 @@ app.post("/api/tickets", requireAuth, async (req, res) => {
             return c;
           });
 
-          await saveTickets(currentTickets, ticketToUpdate);
+          await saveTicket(ticketToUpdate);
           console.log(`[IA] Triagem assíncrona concluída com sucesso para o chamado #${nextId}`);
         }
       } catch (err: any) {
         console.error(`[IA] Falha na triagem assíncrona do chamado #${nextId}:`, err);
         // Fallback: apply local triage values
         try {
-          const currentTickets = await loadTickets();
+          const currentTickets = await loadTickets({ fresh: true });
           const ticketToUpdate = currentTickets.find(t => t.id === nextId);
           if (ticketToUpdate) {
             ticketToUpdate.aiCategory = ticketToUpdate.category;
@@ -1633,7 +1608,7 @@ app.post("/api/tickets", requireAuth, async (req, res) => {
               }
               return c;
             });
-            await saveTickets(currentTickets, ticketToUpdate);
+            await saveTicket(ticketToUpdate);
           }
         } catch (e) {
           console.error("[IA] Falha ao salvar dados de fallback:", e);
@@ -1643,6 +1618,7 @@ app.post("/api/tickets", requireAuth, async (req, res) => {
 
   } catch (error) {
     console.error("Erro ao criar chamado:", error);
+    if (sendTicketStoreError(res, error)) return;
     res.status(500).json({ error: "Erro interno ao processar a criação de chamado." });
   }
 });
@@ -1674,7 +1650,8 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
     // Server-verified identity — not something the client can spoof via the body anymore.
     const requesterUser: string = (req as any).authUser.name;
 
-    const tickets = await loadTickets();
+    // Lê direto do banco antes de alterar, para não sobrescrever alterações recentes.
+    const tickets = await loadTickets({ fresh: true });
     const index = tickets.findIndex(t => t.id === id);
 
     if (index === -1) {
@@ -1820,13 +1797,13 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
         timestamp: new Date().toISOString(),
       });
 
-      tickets[index] = updatedTicket;
-      await saveTickets(tickets, updatedTicket);
+      await saveTicket(updatedTicket);
     }
 
     res.json(updatedTicket);
   } catch (error) {
     console.error("Erro ao atualizar chamado:", error);
+    if (sendTicketStoreError(res, error)) return;
     res.status(500).json({ error: "Erro interno ao atualizar chamado." });
   }
 });
@@ -1845,7 +1822,8 @@ app.post("/api/tickets/:id/comments", requireAuth, async (req, res) => {
       return res.status(400).json({ error: "Conteúdo da mensagem é obrigatório." });
     }
 
-    const tickets = await loadTickets();
+    // Lê direto do banco antes de alterar, para não sobrescrever alterações recentes.
+    const tickets = await loadTickets({ fresh: true });
     const index = tickets.findIndex(t => t.id === id);
 
     if (index === -1) {
@@ -1866,12 +1844,12 @@ app.post("/api/tickets/:id/comments", requireAuth, async (req, res) => {
     ticket.comments.push(newComment);
     ticket.updatedAt = new Date().toISOString();
 
-    tickets[index] = ticket;
-    await saveTickets(tickets, ticket);
+    await saveTicket(ticket);
 
     res.status(201).json(newComment);
   } catch (error) {
     console.error("Erro ao adicionar comentário:", error);
+    if (sendTicketStoreError(res, error)) return;
     res.status(500).json({ error: "Erro interno ao adicionar comentário." });
   }
 });
@@ -1882,7 +1860,8 @@ app.delete("/api/tickets/:id", requireAuth, requireTech, async (req, res) => {
     const { id } = req.params;
     const userName = (req as any).authUser.name;
 
-    const tickets = await loadTickets();
+    // Lê direto do banco antes de alterar, para não sobrescrever alterações recentes.
+    const tickets = await loadTickets({ fresh: true });
     const index = tickets.findIndex(t => t.id === id);
 
     if (index === -1) {
@@ -1895,16 +1874,12 @@ app.delete("/api/tickets/:id", requireAuth, requireTech, async (req, res) => {
       return res.status(403).json({ error: "Apenas um dos técnicos responsáveis por este chamado pode excluí-lo." });
     }
 
-    if (isSupabaseConfigured()) {
-      await deleteSupabaseTicket(id);
-    }
-
-    tickets.splice(index, 1);
-    await saveTickets(tickets);
+    await deleteTicketFromDb(id);
 
     res.json({ success: true, message: "Chamado excluído com sucesso." });
   } catch (error) {
     console.error("Erro ao excluir chamado:", error);
+    if (sendTicketStoreError(res, error)) return;
     res.status(500).json({ error: "Erro interno ao excluir chamado." });
   }
 });
@@ -1912,14 +1887,14 @@ app.delete("/api/tickets/:id", requireAuth, requireTech, async (req, res) => {
 // Reset Database Endpoint (useful for demo testing)
 app.post("/api/reset", requireAuth, requireTech, async (req, res) => {
   try {
-    // Delete from Supabase explicitly if configured
+    // Chamados vivem só no banco: apaga todos de lá (falha se o banco não confirmar).
+    const tickets = [...(await loadTickets({ fresh: true }))];
+    for (const t of tickets) {
+      await deleteTicketFromDb(t.id);
+    }
+
+    // Delete users from Supabase explicitly if configured
     if (isSupabaseConfigured()) {
-      const tickets = await getSupabaseTickets();
-      if (tickets) {
-        for (const t of tickets) {
-          await deleteSupabaseTicket(t.id);
-        }
-      }
       const users = await getSupabaseUsers();
       if (users) {
         for (const u of users) {
@@ -1928,10 +1903,10 @@ app.post("/api/reset", requireAuth, requireTech, async (req, res) => {
       }
     }
     
-    await saveTickets(initialTickets);
     await saveUsers(initialUsers);
     res.json({ message: "Banco de dados e lista de colaboradores reiniciados com sucesso." });
   } catch (error: any) {
+    if (sendTicketStoreError(res, error)) return;
     res.status(500).json({ error: error.message || "Erro ao resetar banco de dados." });
   }
 });
