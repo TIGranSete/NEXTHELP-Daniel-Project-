@@ -21,6 +21,18 @@ import { hashPassword, verifyPassword } from "./password-utils";
 import { breachesAt, buildResolutionSnapshot, computeTicketSla, pausePeriods, WAITING_STATUS } from "./src/lib/sla/ticketSla";
 import { nextSeq, unionSlaEvents } from "./src/lib/sla/events";
 import { validPhotoDataUrl } from "./src/lib/photoValidation";
+import {
+  checkResetCode,
+  createResetRecord,
+  generateResetCode,
+  isResetCodeFormat,
+  maskEmail,
+  resendWaitMs,
+  RESET_CODE_RESEND_MS,
+  RESET_CODE_TTL_MS,
+  type ResetCodeRecord,
+} from "./src/lib/passwordResetCode";
+import { isMailConfigured, sendPasswordResetCode } from "./mailer";
 import { REOPEN_CATEGORIES, REOPEN_MIN_REASON_LENGTH } from "./src/lib/sla/config";
 import type { SlaEvent } from "./src/types";
 import {
@@ -298,6 +310,7 @@ app.use((req, res, next) => {
       req.url.startsWith("/users") ||
       req.url.startsWith("/login") ||
       req.url.startsWith("/change-password") ||
+      req.url.startsWith("/forgot-password") ||
       req.url.startsWith("/supabase") ||
       req.url.startsWith("/heartbeat") ||
       req.url.startsWith("/offline") ||
@@ -1173,56 +1186,178 @@ app.post("/api/logout", requireAuth, (req, res) => {
 
 // Login/Auth endpoint
 // ── "Esqueci a senha" (somente colaboradores) ─────────────────────────────────
-// Redefinição sem e-mail: o colaborador informa o e-mail e escolhe a nova senha.
+// Redefinição com CÓDIGO DE CONFIRMAÇÃO enviado ao e-mail da conta, em duas etapas:
+//   1. POST /api/forgot-password/request { email }            → envia um código de 6 dígitos por e-mail
+//   2. POST /api/forgot-password { email, code, newPassword } → troca a senha só com o código correto
+// O código vale RESET_CODE_TTL_MS, aceita RESET_CODE_MAX_ATTEMPTS tentativas erradas e é guardado só como hash.
 // Contas de técnico/admin NUNCA podem ser redefinidas por aqui (a TI altera pela gestão de colaboradores).
-// Limite simples por IP para dificultar abuso.
-const forgotAttempts = new Map<string, { count: number; resetAt: number }>();
-const FORGOT_MAX = 8;
-const FORGOT_WINDOW_MS = 15 * 60 * 1000;
+// Sem SMTP configurado a redefinição fica indisponível: nunca troca a senha sem confirmar o e-mail.
+const PASSWORD_RESET_FILE = isServerless ? path.join(os.tmpdir(), "password-reset-codes.json") : path.join(process.cwd(), "password-reset-codes.json");
 
-app.post("/api/forgot-password", async (req, res) => {
+function loadResetCodes(): Record<string, ResetCodeRecord> {
   try {
+    if (fs.existsSync(PASSWORD_RESET_FILE)) {
+      const content = fs.readFileSync(PASSWORD_RESET_FILE, "utf-8").trim();
+      if (content) return JSON.parse(content);
+    }
+  } catch (err) {
+    // Arquivo ausente/corrompido: os códigos pendentes deixam de valer e o usuário pede outro.
+  }
+  return {};
+}
+
+function saveResetCodes(codes: Record<string, ResetCodeRecord>) {
+  try {
+    const now = Date.now();
+    const pruned: Record<string, ResetCodeRecord> = {};
+    for (const [email, rec] of Object.entries(codes)) {
+      if (rec.expiresAt > now) pruned[email] = rec;
+    }
+    fs.writeFileSync(PASSWORD_RESET_FILE, JSON.stringify(pruned, null, 2), "utf-8");
+  } catch (err) {
+    console.error("[Forgot Password] Falha ao salvar códigos de redefinição:", err);
+  }
+}
+
+// Limites simples por IP para dificultar abuso (envio de e-mails e chutes de código).
+function makeIpLimiter(max: number, windowMs: number) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  return (req: express.Request): boolean => {
     const ip = String(req.ip || req.socket.remoteAddress || "unknown");
     const now = Date.now();
-    const rec = forgotAttempts.get(ip);
+    const rec = hits.get(ip);
     if (!rec || rec.resetAt <= now) {
-      forgotAttempts.set(ip, { count: 1, resetAt: now + FORGOT_WINDOW_MS });
-    } else {
-      rec.count++;
-      if (rec.count > FORGOT_MAX) {
-        return res.status(429).json({ error: "Muitas tentativas. Aguarde alguns minutos e tente novamente." });
-      }
+      hits.set(ip, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    rec.count++;
+    return rec.count <= max;
+  };
+}
+const allowForgotRequest = makeIpLimiter(5, 15 * 60 * 1000);
+const allowForgotConfirm = makeIpLimiter(15, 15 * 60 * 1000);
+
+/** Procura a conta (Supabase primeiro, como o login; depois a base local). */
+async function findAccountForReset(emailLower: string): Promise<{ users: User[]; index: number; found: User | null }> {
+  const users = await loadUsers();
+  const index = users.findIndex(u => u.email.toLowerCase() === emailLower);
+  let dbUser: User | null = null;
+  if (isSupabaseConfigured() && isSupabaseHealthy()) {
+    try { dbUser = (await getSupabaseUserByEmail(emailLower)) || null; } catch { dbUser = null; }
+  }
+  return { users, index, found: dbUser || (index !== -1 ? users[index] : null) };
+}
+
+/** Recusa contas inexistentes ou da TI. Retorna a resposta de erro, ou null se a conta pode redefinir. */
+function resetRefusal(found: User | null, emailLower: string): { status: number; error: string } | null {
+  if (!found) {
+    console.log(`[Forgot Password] E-mail não cadastrado: ${emailLower}`);
+    return { status: 404, error: "E-mail não cadastrado. Confira o endereço digitado." };
+  }
+  if (found.role !== "colaborador") {
+    console.log(`[Forgot Password] Conta não-colaborador recusada: ${emailLower} (${found.role})`);
+    return { status: 403, error: "Esta conta é da equipe de TI e não pode ser redefinida por aqui. Procure outro técnico." };
+  }
+  return null;
+}
+
+// Etapa 1: envia o código para o e-mail da conta.
+app.post("/api/forgot-password/request", async (req, res) => {
+  try {
+    if (!allowForgotRequest(req)) {
+      return res.status(429).json({ error: "Muitas tentativas. Aguarde alguns minutos e tente novamente." });
+    }
+    const { email } = req.body || {};
+    if (typeof email !== "string" || !email.trim()) {
+      return res.status(400).json({ error: "Informe o seu e-mail corporativo." });
+    }
+    const emailLower = email.trim().toLowerCase();
+
+    const { found } = await findAccountForReset(emailLower);
+    const refusal = resetRefusal(found, emailLower);
+    if (refusal) return res.status(refusal.status).json({ error: refusal.error });
+
+    if (!isMailConfigured()) {
+      console.error("[Forgot Password] SMTP não configurado: não é possível enviar o código.");
+      return res.status(503).json({ error: "O envio de e-mails não está configurado no servidor. Peça à equipe de TI para redefinir a sua senha." });
     }
 
-    const { email, newPassword } = req.body || {};
+    const codes = loadResetCodes();
+    const wait = resendWaitMs(codes[emailLower]);
+    if (wait > 0) {
+      const secs = Math.ceil(wait / 1000);
+      return res.status(429).json({ error: `Um código acabou de ser enviado. Aguarde ${secs} segundos para pedir outro.`, retryAfterSeconds: secs });
+    }
+
+    const code = generateResetCode();
+    try {
+      await sendPasswordResetCode(found!.email, found!.name, code, Math.round(RESET_CODE_TTL_MS / 60000));
+    } catch (mailErr: any) {
+      console.error("[Forgot Password] Falha ao enviar o e-mail:", mailErr?.message || mailErr);
+      return res.status(502).json({ error: "Não foi possível enviar o e-mail com o código. Tente novamente em instantes." });
+    }
+
+    // Um novo código substitui o anterior.
+    codes[emailLower] = createResetRecord(code);
+    saveResetCodes(codes);
+    console.log(`[Forgot Password] Código enviado para: ${emailLower}`);
+    res.json({
+      success: true,
+      message: `Enviamos um código de 6 dígitos para ${maskEmail(found!.email)}. Ele vale por ${Math.round(RESET_CODE_TTL_MS / 60000)} minutos.`,
+      resendAfterSeconds: Math.round(RESET_CODE_RESEND_MS / 1000),
+    });
+  } catch (error) {
+    console.error("Erro em /api/forgot-password/request:", error);
+    res.status(500).json({ error: "Erro interno ao enviar o código." });
+  }
+});
+
+// Etapa 2: confere o código e troca a senha.
+app.post("/api/forgot-password", async (req, res) => {
+  try {
+    if (!allowForgotConfirm(req)) {
+      return res.status(429).json({ error: "Muitas tentativas. Aguarde alguns minutos e tente novamente." });
+    }
+
+    const { email, code, newPassword } = req.body || {};
     if (typeof email !== "string" || typeof newPassword !== "string" || !email.trim() || !newPassword) {
-      return res.status(400).json({ error: "Informe o e-mail e a nova senha." });
+      return res.status(400).json({ error: "Informe o e-mail, o código e a nova senha." });
+    }
+    if (!isResetCodeFormat(code)) {
+      return res.status(400).json({ error: "Informe o código de 6 dígitos enviado para o seu e-mail." });
     }
     if (newPassword.length < 6 || !/\d/.test(newPassword) || !/[a-zA-Z]/.test(newPassword)) {
       return res.status(400).json({ error: "A senha deve ter ao menos 6 caracteres, com letras e números." });
     }
 
     const emailLower = email.trim().toLowerCase();
-    const users = await loadUsers();
-    let index = users.findIndex(u => u.email.toLowerCase() === emailLower);
-
-    // O login consulta o Supabase primeiro; fazemos o mesmo aqui para não depender de cache local defasado.
-    let dbUser: User | null = null;
-    if (isSupabaseConfigured() && isSupabaseHealthy()) {
-      try { dbUser = (await getSupabaseUserByEmail(emailLower)) || null; } catch { dbUser = null; }
+    const codes = loadResetCodes();
+    const check = checkResetCode(codes[emailLower], code);
+    if (check.result === "missing" || check.result === "expired") {
+      if (codes[emailLower]) { delete codes[emailLower]; saveResetCodes(codes); }
+      return res.status(400).json({ error: "Código expirado ou não solicitado. Peça um novo código." });
     }
-    const found: User | null = dbUser || (index !== -1 ? users[index] : null);
-
-    if (!found) {
-      console.log(`[Forgot Password] E-mail não cadastrado: ${emailLower}`);
-      return res.status(404).json({ error: "E-mail não cadastrado. Confira o endereço digitado." });
+    if (check.result === "too_many_attempts") {
+      delete codes[emailLower];
+      saveResetCodes(codes);
+      return res.status(429).json({ error: "Muitas tentativas com código errado. Peça um novo código." });
     }
-    if (found.role !== "colaborador") {
-      console.log(`[Forgot Password] Conta não-colaborador recusada: ${emailLower} (${found.role})`);
-      return res.status(403).json({ error: "Esta conta é da equipe de TI e não pode ser redefinida por aqui. Procure outro técnico." });
+    if (check.result === "invalid") {
+      codes[emailLower] = check.record;
+      saveResetCodes(codes);
+      return res.status(400).json({ error: `Código incorreto. ${check.remaining === 1 ? "Resta 1 tentativa" : `Restam ${check.remaining} tentativas`}.` });
     }
 
-    const user: User = { ...(index !== -1 ? users[index] : found), ...found, password: newPassword, mustChangePassword: false, updatedAt: new Date().toISOString() } as User;
+    // Código correto: vale uma única vez.
+    delete codes[emailLower];
+    saveResetCodes(codes);
+
+    const { users, index: foundIndex, found } = await findAccountForReset(emailLower);
+    let index = foundIndex;
+    const refusal = resetRefusal(found, emailLower);
+    if (refusal) return res.status(refusal.status).json({ error: refusal.error });
+
+    const user: User = { ...(index !== -1 ? users[index] : found!), ...found!, password: newPassword, mustChangePassword: false, updatedAt: new Date().toISOString() } as User;
     if (index === -1) { users.push(user); index = users.length - 1; } else { users[index] = user; }
     await saveUsers(users, user);
 
@@ -1244,7 +1379,7 @@ app.post("/api/forgot-password", async (req, res) => {
 
     // Sessões antigas dessa conta deixam de valer.
     revokeSessionsForUser(user.id);
-    console.log(`[Forgot Password] Senha redefinida para colaborador: ${emailLower}`);
+    console.log(`[Forgot Password] Senha redefinida (código confirmado) para colaborador: ${emailLower}`);
     res.json({ success: true, message: "Senha redefinida com sucesso. Entre com a nova senha." });
   } catch (error) {
     console.error("Erro em /api/forgot-password:", error);

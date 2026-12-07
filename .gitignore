@@ -12,6 +12,7 @@ coverage/
 active-users.json
 user-photos.json
 sessions.json
+password-reset-codes.json
 users-db.json
 tickets-db.json
 

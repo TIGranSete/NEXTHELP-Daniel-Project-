@@ -1,9 +1,10 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { UserSession } from "../types";
 import { apiFetch } from "../lib/api";
-import { 
-  Lock, 
-  Mail, 
+import {
+  Lock,
+  Mail,
+  KeyRound,
   ArrowRight, 
   AlertCircle, 
   RefreshCw
@@ -37,20 +38,63 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
   const [fpLoading, setFpLoading] = useState(false);
   const [fpError, setFpError] = useState("");
   const [fpOk, setFpOk] = useState("");
+  // Etapas: "email" (pede o código) → "code" (digita o código recebido por e-mail e a nova senha).
+  const [fpStep, setFpStep] = useState<"email" | "code">("email");
+  const [fpCode, setFpCode] = useState("");
+  const [fpInfo, setFpInfo] = useState("");
+  const [fpResendIn, setFpResendIn] = useState(0);
   // Trava síncrona contra envios duplicados (o estado `loading` só reflete no próximo render).
   const submittingRef = useRef(false);
+
+  // Contagem regressiva para liberar o "Reenviar código".
+  useEffect(() => {
+    if (fpResendIn <= 0) return;
+    const t = setTimeout(() => setFpResendIn((s) => s - 1), 1000);
+    return () => clearTimeout(t);
+  }, [fpResendIn]);
 
   const openForgot = () => {
     setFpEmail(email.trim());
     setFpPass(""); setFpConfirm(""); setFpError(""); setFpOk("");
+    setFpCode(""); setFpInfo(""); setFpStep("email");
     setError("");
     setMode("forgot");
   };
 
+  // Etapa 1: pede o envio do código para o e-mail.
+  const requestResetCode = async () => {
+    setFpError("");
+    if (!fpEmail.trim()) { setFpError("Informe o seu e-mail corporativo."); return; }
+    setFpLoading(true);
+    try {
+      const res = await apiFetch("/api/forgot-password/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "application/json" },
+        body: JSON.stringify({ email: fpEmail.trim() })
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok) {
+        setFpInfo(data?.message || "Enviamos um código para o seu e-mail.");
+        setFpResendIn(Number(data?.resendAfterSeconds) || 60);
+        setFpCode("");
+        setFpStep("code");
+        return;
+      }
+      if (data?.retryAfterSeconds) setFpResendIn(Number(data.retryAfterSeconds));
+      setFpError(data?.error || "Não foi possível enviar o código. Tente novamente.");
+    } catch {
+      setFpError("Sem conexão com o servidor. Verifique sua internet e tente novamente.");
+    } finally {
+      setFpLoading(false);
+    }
+  };
+
   const handleForgot = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (fpStep === "email") { await requestResetCode(); return; }
     setFpError("");
-    if (!fpEmail.trim() || !fpPass) { setFpError("Informe o e-mail e a nova senha."); return; }
+    if (!/^\d{6}$/.test(fpCode.trim())) { setFpError("Digite o código de 6 dígitos enviado para o seu e-mail."); return; }
+    if (!fpPass) { setFpError("Informe a nova senha."); return; }
     if (fpPass.length < 6 || !/\d/.test(fpPass) || !/[a-zA-Z]/.test(fpPass)) {
       setFpError("A senha deve ter ao menos 6 caracteres, com letras e números.");
       return;
@@ -61,7 +105,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
       const res = await apiFetch("/api/forgot-password", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Accept": "application/json" },
-        body: JSON.stringify({ email: fpEmail.trim(), newPassword: fpPass })
+        body: JSON.stringify({ email: fpEmail.trim(), code: fpCode.trim(), newPassword: fpPass })
       });
       const data = await res.json().catch(() => null);
       if (res.ok) {
@@ -210,19 +254,32 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
           {mode === "forgot" ? (
           <form onSubmit={handleForgot} className="space-y-4">
             <p className={`text-xs leading-relaxed ${dark ? "text-zinc-400" : "text-slate-600"}`}>
-              Informe o seu e-mail corporativo e escolha uma nova senha. Disponível apenas para colaboradores.
+              {fpStep === "email"
+                ? "Informe o seu e-mail corporativo. Vamos enviar um código de confirmação para ele. Disponível apenas para colaboradores."
+                : "Digite o código que chegou no seu e-mail e escolha uma nova senha."}
             </p>
+            {fpStep === "code" && fpInfo && !fpError && (
+              <div className={`p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-xs font-medium flex items-center gap-2 ${dark ? "text-emerald-400" : "text-emerald-700"}`}>
+                <Mail className="h-4 w-4 shrink-0" />
+                <span>{fpInfo}</span>
+              </div>
+            )}
             {fpError && (
               <div className={`p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl text-xs ${dark ? "text-rose-400" : "text-rose-600"} font-medium flex items-center gap-2 animate-shake`}>
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 <span>{fpError}</span>
               </div>
             )}
-            {([
-              { label: "E-mail Corporativo", type: "email", value: fpEmail, set: setFpEmail, ph: "usuario@gran7.com.br", ac: "username", Icon: Mail },
-              { label: "Nova Senha", type: "password", value: fpPass, set: setFpPass, ph: "Mín. 6 caracteres, com letras e números", ac: "new-password", Icon: Lock },
-              { label: "Confirmar Nova Senha", type: "password", value: fpConfirm, set: setFpConfirm, ph: "Repita a nova senha", ac: "new-password", Icon: Lock },
-            ] as const).map((f) => (
+            {(fpStep === "email"
+              ? [
+                  { label: "E-mail Corporativo", type: "email", value: fpEmail, set: setFpEmail, ph: "usuario@gran7.com.br", ac: "username", Icon: Mail, inputMode: undefined, maxLength: undefined },
+                ]
+              : [
+                  { label: "Código de Confirmação", type: "text", value: fpCode, set: (v: string) => setFpCode(v.replace(/\D/g, "").slice(0, 6)), ph: "000000", ac: "one-time-code", Icon: KeyRound, inputMode: "numeric" as const, maxLength: 6 },
+                  { label: "Nova Senha", type: "password", value: fpPass, set: setFpPass, ph: "Mín. 6 caracteres, com letras e números", ac: "new-password", Icon: Lock, inputMode: undefined, maxLength: undefined },
+                  { label: "Confirmar Nova Senha", type: "password", value: fpConfirm, set: setFpConfirm, ph: "Repita a nova senha", ac: "new-password", Icon: Lock, inputMode: undefined, maxLength: undefined },
+                ]
+            ).map((f) => (
               <div key={f.label} className="space-y-1.5">
                 <label className={`text-[10px] font-bold uppercase tracking-wider block ${dark ? "text-zinc-400" : "text-slate-600"}`}>{f.label}</label>
                 <div className="relative">
@@ -230,11 +287,13 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
                   <input
                     type={f.type}
                     autoComplete={f.ac}
+                    inputMode={f.inputMode}
+                    maxLength={f.maxLength}
                     required
                     placeholder={f.ph}
                     value={f.value}
                     onChange={(e) => f.set(e.target.value)}
-                    className={`w-full border rounded-xl py-2.5 pl-10 pr-3 text-xs focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 transition-all duration-200 ${dark ? "bg-black/30 border-white/10 text-zinc-100 placeholder-zinc-600 focus:bg-black/40" : "bg-white border-slate-300 text-slate-900 placeholder-slate-400"}`}
+                    className={`w-full border rounded-xl py-2.5 pl-10 pr-3 text-xs focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 transition-all duration-200 ${f.ac === "one-time-code" ? "tracking-[0.4em] font-mono" : ""} ${dark ? "bg-black/30 border-white/10 text-zinc-100 placeholder-zinc-600 focus:bg-black/40" : "bg-white border-slate-300 text-slate-900 placeholder-slate-400"}`}
                   />
                 </div>
               </div>
@@ -244,11 +303,32 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
               disabled={fpLoading}
               className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl text-xs transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-60"
             >
-              {fpLoading ? (<><RefreshCw className="h-3.5 w-3.5 animate-spin text-white" />Redefinindo...</>) : "Redefinir senha"}
+              {fpLoading
+                ? (<><RefreshCw className="h-3.5 w-3.5 animate-spin text-white" />{fpStep === "email" ? "Enviando código..." : "Redefinindo..."}</>)
+                : (fpStep === "email" ? "Enviar código" : "Redefinir senha")}
             </button>
+            {fpStep === "code" && (
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setFpStep("email"); setFpError(""); setFpCode(""); }}
+                  className={`text-[11px] font-semibold cursor-pointer transition-colors ${dark ? "text-zinc-400 hover:text-zinc-200" : "text-slate-500 hover:text-slate-800"}`}
+                >
+                  Trocar e-mail
+                </button>
+                <button
+                  type="button"
+                  disabled={fpLoading || fpResendIn > 0}
+                  onClick={requestResetCode}
+                  className={`text-[11px] font-semibold cursor-pointer transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${dark ? "text-emerald-400 hover:text-emerald-300" : "text-emerald-700 hover:text-emerald-800"}`}
+                >
+                  {fpResendIn > 0 ? `Reenviar código em ${fpResendIn}s` : "Reenviar código"}
+                </button>
+              </div>
+            )}
             <button
               type="button"
-              onClick={() => { setMode("login"); setFpError(""); }}
+              onClick={() => { setMode("login"); setFpError(""); setFpStep("email"); }}
               className={`w-full text-center text-[11px] font-semibold cursor-pointer transition-colors ${dark ? "text-zinc-400 hover:text-zinc-200" : "text-slate-500 hover:text-slate-800"}`}
             >
               Voltar para o login
