@@ -189,7 +189,7 @@ export interface Ticket {
   description: string;
   category: "Hardware" | "Software" | "Redes" | "Acesso" | "Sistemas" | "Outros";
   priority: "Baixa" | "Média" | "Alta" | "Urgente";
-  status: "Aberto" | "Em Atendimento" | "Resolvido" | "Fechado";
+  status: "Aberto" | "Pendente" | "Em Atendimento" | "Testando" | "Aguardando Solicitante" | "Resolvido" | "Fechado";
   requesterName: string;
   requesterDepartment: string;
   assignedTo: string | null;
@@ -204,6 +204,7 @@ export interface Ticket {
   screenshot?: string;
   projectDeadline?: string;
   attachments?: Attachment[];
+  slaEvents?: any[];
 }
 
 export const SUPABASE_SQL_SCHEMA = `-- EXECUTAR ESTE SCRIPT NO SQL EDITOR DO SEU SUPABASE:
@@ -286,6 +287,7 @@ function mapTicketFromSupabase(row: any): Ticket {
   let screenshot: string | undefined = undefined;
   let projectDeadline: string | undefined = row.project_deadline || undefined;
   let attachments: any[] = [];
+  let slaEvents: any[] | undefined = undefined;
 
   if (row.comments) {
     let parsedComments: any[] = [];
@@ -324,11 +326,23 @@ function mapTicketFromSupabase(row: any): Ticket {
       }
     }
 
+    // Trilha de auditoria do SLA (guardada como meta-comentário: sem alterar o schema)
+    const slaMeta = parsedComments.find((c: any) => c.id === "sla-events-meta");
+    if (slaMeta) {
+      try {
+        const parsed = JSON.parse(slaMeta.content);
+        if (Array.isArray(parsed)) slaEvents = parsed;
+      } catch (e) {
+        console.warn("Falha ao analisar eventos de SLA no Supabase:", e);
+      }
+    }
+
     comments = parsedComments.filter(
       (c: any) =>
         c.id !== "screenshot-meta" &&
         c.id !== "project-deadline-meta" &&
-        c.id !== "attachments-meta"
+        c.id !== "attachments-meta" &&
+        c.id !== "sla-events-meta"
     );
   }
 
@@ -352,7 +366,8 @@ function mapTicketFromSupabase(row: any): Ticket {
     comments,
     screenshot,
     projectDeadline,
-    attachments
+    attachments,
+    ...(slaEvents ? { slaEvents } : {})
   };
 }
 
@@ -383,6 +398,15 @@ function mapTicketToSupabase(ticket: Ticket) {
       authorName: "Sistema",
       authorRole: "system",
       content: JSON.stringify(ticket.attachments),
+      timestamp: new Date().toISOString()
+    });
+  }
+  if (ticket.slaEvents && ticket.slaEvents.length > 0) {
+    commentsToSave.push({
+      id: "sla-events-meta",
+      authorName: "Sistema",
+      authorRole: "system",
+      content: JSON.stringify(ticket.slaEvents),
       timestamp: new Date().toISOString()
     });
   }
