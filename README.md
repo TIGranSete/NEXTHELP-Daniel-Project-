@@ -13,7 +13,7 @@ O **GRAN7 HELP** é o ecossistema oficial de suporte técnico e gestão de chama
 *   **🎫 Central de Chamados de Alta Performance**: Fluxo completo de abertura, categorização, atribuição e resolução de chamados técnicos estruturados por nível de prioridade (Baixa, Média, Alta, Crítica) e categorias agronômicas (Nutrição, Pragas, Doenças, Solo, Tecnologia de Aplicação).
 *   **⚡ Inteligência Artificial Integrada**: Pré-análise inteligente de sintomas agrícolas por meio de IA, fornecendo sugestões imediatas de diagnóstico, estimativa de prioridade e justificativas técnicas para o agrônomo responsável.
 *   **📊 Monitoramento e Analytics de SLA**: Dashboard analítico em tempo real para controle de indicadores chaves (KPIs), volumetria de chamados, prazos de conformidade de SLA e relatórios consolidados exportáveis em PDF.
-*   **🔌 Chamados no Banco de Dados (Supabase)**: Todos os chamados são gravados exclusivamente no banco de dados Supabase — não há mais cópia em arquivo JSON. Se o banco estiver indisponível ou não configurado, a criação/edição de chamados retorna erro em vez de salvar localmente. Chamados de um antigo `tickets-db-local.json` podem ser migrados uma única vez pelo botão de sincronização (POST `/api/supabase/sync`).
+*   **🔌 Sincronização Híbrida Supabase & Local**: Arquitetura resiliente de banco de dados com sincronização bidirecional em tempo real utilizando Supabase, além de fallback local automático em JSON para garantir que o sistema funcione perfeitamente mesmo em áreas rurais com conectividade instável.
 *   **🔒 Segurança e Gestão de Acessos**: Painel de administração de usuários para controle de permissões por papéis (Administrador, Técnico, Solicitante) e redefinição obrigatória de senha inicial.
 
 ---

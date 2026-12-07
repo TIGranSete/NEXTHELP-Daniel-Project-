@@ -6,9 +6,13 @@ const STORAGE_KEY = "gran7_theme";
 const listeners = new Set<() => void>();
 
 function getStoredPreference(): ThemePreference {
-  if (typeof window === "undefined") return "system";
-  const stored = window.localStorage.getItem(STORAGE_KEY);
-  return stored === "light" || stored === "dark" || stored === "system" ? stored : "system";
+  if (typeof window === "undefined") return "light";
+  let stored: string | null = null;
+  try {
+    stored = window.localStorage.getItem(STORAGE_KEY);
+  } catch {}
+  // Gran7 Help 3.1: tema claro é o padrão quando o usuário ainda não escolheu.
+  return stored === "light" || stored === "dark" || stored === "system" ? stored : "light";
 }
 
 function systemPrefersDark(): boolean {

@@ -30,14 +30,16 @@ export default function ThemeToggle() {
     <div className="relative" ref={containerRef}>
       <button
         onClick={() => setOpen((v) => !v)}
-        className="p-2 bg-surface-2 hover:bg-surface-3 border border-default text-secondary hover:text-primary rounded-full transition cursor-pointer"
+        className="w-9 h-9 flex items-center justify-center rounded-lg text-secondary hover:text-primary hover:bg-surface-2 border border-transparent hover:border-default transition-colors duration-150 cursor-pointer"
+        aria-haspopup="menu"
+        aria-expanded={open}
         title="Alterar tema"
       >
         <CurrentIcon className="h-4 w-4" />
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-40 bg-surface border border-default rounded-xl shadow-neon-lg overflow-hidden z-50">
+        <div className="absolute right-0 mt-2 w-44 bg-surface border border-default rounded-xl shadow-pop p-1 z-50 motion-safe:animate-[g7-pop_.14s_ease-out]">
           {OPTIONS.map(({ value, label, icon: Icon }) => (
             <button
               key={value}
@@ -45,9 +47,9 @@ export default function ThemeToggle() {
                 setTheme(value);
                 setOpen(false);
               }}
-              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-bold transition cursor-pointer ${
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                 theme === value
-                  ? "bg-emerald-500/10 text-emerald-400"
+                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
                   : "text-secondary hover:bg-surface-2 hover:text-primary"
               }`}
             >
