@@ -15,9 +15,11 @@
  *    servidor grava um snapshot; depois disso o resultado é congelado e nunca reiniciado.
  *  - Reabertura não reinicia o SLA original: cada reabertura abre um CICLO com tempo útil de
  *    correção próprio (reabertura → nova resolução), com o mesmo calendário.
- *  - Mudança de prioridade (opção A): o tempo consumido é mantido e comparado com a meta nova;
- *    violações já ocorridas ficam travadas no evento. A classificação inicial (triagem local/IA)
- *    não é "mudança".
+ *  - Mudança de prioridade: PRIMEIRA RESPOSTA usa sempre a meta da prioridade INICIAL (a da abertura,
+ *    já com a triagem local/IA); mudar a prioridade depois não mexe nela. RESOLUÇÃO usa a meta da
+ *    prioridade ATUAL, sem reiniciar o relógio: o tempo útil consumido continua e é comparado com a
+ *    meta nova (vale para subir ou descer). Violação já ocorrida no instante da mudança fica travada.
+ *    A classificação inicial (triagem local/IA) não é "mudança".
  *  - Chamados anteriores à ativação da política não são reavaliados (`era: "legacy"`).
  *  - Ajuste manual de prazo (`deadline_change`, sempre com justificativa): a meta de resolução passa a
  *    ser o tempo útil entre a abertura e o novo vencimento (descontadas as pausas até o ajuste). Pausas
@@ -98,6 +100,8 @@ export interface TicketSla {
   /** Motivo quando não aplicável. */
   reason?: string;
   priorityKey: SlaPriorityKey | null;
+  /** Prioridade cuja meta vale para a primeira resposta (a inicial, da abertura). */
+  firstResponsePriorityKey: SlaPriorityKey | null;
   policyVersion: string;
   policyApproved: boolean;
   calendarConfirmed: boolean;
@@ -285,16 +289,37 @@ function priorityHistory(ticket: Ticket): PriorityHistoryItem[] {
   return out.sort((a, b) => a.at - b.at);
 }
 
+/**
+ * Prioridade INICIAL do chamado (a da abertura, já incluindo a classificação da triagem local/IA):
+ * a última classificação inicial antes da primeira mudança manual; sem classificação registrada,
+ * a prioridade de origem da primeira mudança; sem nenhuma, a prioridade atual.
+ */
+export function initialPriority(ticket: Ticket): string {
+  const events = [...(ticket.slaEvents || [])]
+    .filter((e) => (e.type === "priority_initial" || e.type === "priority_change") && Number.isFinite(Date.parse(e.at)))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || (a.seq ?? 0) - (b.seq ?? 0));
+  let initial: string | null = null;
+  for (const e of events) {
+    if (e.type === "priority_initial") {
+      if (e.toPriority) initial = e.toPriority;
+      continue;
+    }
+    return initial ?? e.fromPriority ?? ticket.priority;
+  }
+  return initial ?? ticket.priority;
+}
+
 // ───────────────────────── cálculo principal ─────────────────────────
 
 export function computeTicketSla(ticket: Ticket, nowMs: number, ctx: SlaContext = {}): TicketSla {
   const cfg = ctx.calendar ?? DEFAULT_CALENDAR;
   const policy = ctx.policy ?? SLA_POLICY;
   const key = slaPriorityKey(ticket.priority);
+  const frKey = slaPriorityKey(initialPriority(ticket)) ?? key;
   const startMs = Date.parse(ticket.createdAt);
   const activated = policy.activatedAt ? Date.parse(policy.activatedAt) : null;
   const era: PolicyEra = activated === null ? "preview" : Number.isFinite(startMs) && startMs >= activated ? "new" : "legacy";
-  const base = { priorityKey: key, policyVersion: policy.version, policyApproved: policy.approved, calendarConfirmed: cfg.confirmed, era };
+  const base = { priorityKey: key, firstResponsePriorityKey: frKey, policyVersion: policy.version, policyApproved: policy.approved, calendarConfirmed: cfg.confirmed, era };
 
   const na = (reason: string): TicketSla => ({
     applicable: false, reason, ...base,
@@ -333,7 +358,8 @@ export function computeTicketSla(ticket: Ticket, nowMs: number, ctx: SlaContext 
   // ── Primeira resposta (nunca pausada) ──
   const respondedAt = firstValidResponseAt(ticket);
   const latchFr = latched(ticket, resolvedAt ?? nowMs).firstResponse;
-  const frTarget = targets.firstResponseMin;
+  // Primeira resposta: meta da prioridade inicial (mudanças de prioridade não a alteram).
+  const frTarget = policy.targets[frKey ?? key].firstResponseMin;
   const frDue = addBusinessMinutes(cfg, startMs, frTarget);
   let first: ClockResult;
   if (respondedAt !== null) {

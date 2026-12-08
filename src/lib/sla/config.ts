@@ -80,8 +80,11 @@ export interface SlaPolicy {
   targets: Readonly<Record<SlaPriorityKey, SlaTargets>>;
   /** Fração restante do prazo a partir da qual o chamado é "em risco" (parâmetro de apresentação). */
   nearDueRatio: number;
-  /** Mudança de prioridade — opção A aprovada: mantém o tempo útil consumido e usa a meta nova. */
-  priorityChangeRule: "keep-elapsed-new-target";
+  /**
+   * Mudança de prioridade: a 1ª resposta mantém a meta da prioridade inicial; a resolução mantém o
+   * tempo útil consumido e passa a usar a meta da prioridade nova.
+   */
+  priorityChangeRule: "first-response-initial_resolution-keep-elapsed-new-target";
 }
 
 export const SLA_POLICY: SlaPolicy = {
@@ -95,7 +98,7 @@ export const SLA_POLICY: SlaPolicy = {
     Baixa: { firstResponseMin: 600, resolutionMin: 1440 },
   },
   nearDueRatio: 0.25,
-  priorityChangeRule: "keep-elapsed-new-target",
+  priorityChangeRule: "first-response-initial_resolution-keep-elapsed-new-target",
 };
 
 /** Converte a prioridade do chamado para a chave do SLA. Desconhecida → null (não avaliável). */

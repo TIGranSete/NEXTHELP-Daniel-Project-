@@ -109,7 +109,14 @@ export default function TicketSlaPanel({ ticket, showQuality = false }: { ticket
           )}
 
           <SectionLabel title="Cumprimento do SLA" tag="automático e objetivo" />
-          <Clock title="Primeira resposta" clock={sla.firstResponse} finished={sla.firstResponse.endedAt !== null} />
+          <Clock
+            title="Primeira resposta"
+            clock={sla.firstResponse}
+            finished={sla.firstResponse.endedAt !== null}
+            note={sla.firstResponsePriorityKey && sla.priorityKey && sla.firstResponsePriorityKey !== sla.priorityKey
+              ? `Meta da prioridade inicial (${sla.firstResponsePriorityKey}); a mudança de prioridade vale só para a resolução.`
+              : undefined}
+          />
           <Clock
             title={finished ? "Resolução (SLA original)" : "Resolução"}
             clock={sla.resolution}

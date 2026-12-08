@@ -10,7 +10,7 @@ import type { Comment, SlaEvent, Ticket } from "../../types";
 import { DEFAULT_CALENDAR, SLA_POLICY, SlaPolicy } from "./config";
 import { addBusinessMinutes, isBusinessTime } from "./engine";
 import { nextSeq, unionSlaEvents, verifySlaEvents } from "./events";
-import { buildResolutionSnapshot, computeTicketSla } from "./ticketSla";
+import { buildResolutionSnapshot, computeTicketSla, initialPriority } from "./ticketSla";
 import { computeSlaMetrics } from "./metrics";
 import { getSlaEscalation, isReopened, isTicketOverdue } from "./compat";
 
@@ -167,7 +167,7 @@ test("classificação inicial (triagem local/IA) não é alteração nem trava v
   assert.equal(s.firstResponse.targetMin, 30); // meta da prioridade efetivamente adotada
 });
 
-test("alteração posterior (opção A): mantém o consumido e usa a meta nova; violação anterior permanece", () => {
+test("alteração posterior: resolução mantém o consumido e usa a meta nova; violação anterior permanece", () => {
   const t = mk({
     priority: "Baixa",
     slaEvents: [ev("priority_change", "11-09T09:00", { fromPriority: "Urgente", toPriority: "Baixa", breached: { firstResponse: true, resolution: false } })],
@@ -175,9 +175,66 @@ test("alteração posterior (opção A): mantém o consumido e usa a meta nova; 
   const s = computeTicketSla(t, T("11-09T09:30"));
   assert.equal(s.resolution.consumedMin, 90); // relógio não reiniciou
   assert.equal(s.resolution.targetMin, 960); // meta nova
+  assert.equal(s.firstResponse.targetMin, 15); // 1ª resposta segue a prioridade inicial (Urgente)
   assert.equal(s.firstResponse.state, "breached"); // violação anterior preservada
   assert.equal(s.firstResponse.breachedBefore, true);
   assert.equal(s.priorityHistory[0].kind, "change");
+});
+
+test("1ª resposta fica na meta da prioridade inicial; só a resolução muda", () => {
+  const t = mk({
+    priority: "Média",
+    comments: [tech("11-09T08:20")],
+    slaEvents: [ev("priority_change", "11-09T09:00", { fromPriority: "Alta", toPriority: "Média", breached: { firstResponse: false, resolution: false } })],
+  });
+  const s = computeTicketSla(t, T("11-09T09:30"));
+  assert.equal(s.firstResponsePriorityKey, "Alta");
+  assert.equal(s.priorityKey, "Média");
+  assert.equal(s.firstResponse.targetMin, 30); // Alta
+  assert.equal(s.firstResponse.state, "met"); // respondeu em 20 min
+  assert.equal(s.resolution.targetMin, 480); // Média
+  assert.equal(s.resolution.consumedMin, 90); // não reiniciou
+});
+
+test("rebaixar perto de vencer a resolução passa a usar o prazo da prioridade nova", () => {
+  const t = mk({
+    priority: "Média",
+    comments: [tech("11-09T08:10")],
+    slaEvents: [ev("priority_change", "11-09T11:30", { fromPriority: "Alta", toPriority: "Média", breached: { firstResponse: false, resolution: false } })],
+  });
+  const s = computeTicketSla(t, T("11-09T11:45"));
+  assert.equal(s.resolution.consumedMin, 225); // faltavam 15 min na Alta (240)
+  assert.equal(s.resolution.targetMin, 480);
+  assert.equal(s.resolution.state, "running");
+  assert.equal(s.resolution.dueAt, T("11-09T17:30")); // 480 min úteis desde a abertura
+});
+
+test("subir a prioridade aplica a meta menor de resolução sobre o tempo já gasto", () => {
+  const t = mk({
+    priority: "Urgente",
+    comments: [tech("11-09T09:00")],
+    slaEvents: [ev("priority_change", "11-09T10:30", { fromPriority: "Média", toPriority: "Urgente", breached: { firstResponse: false, resolution: false } })],
+  });
+  const s = computeTicketSla(t, T("11-09T10:31"));
+  assert.equal(s.resolution.targetMin, 120);
+  assert.equal(s.resolution.state, "breached"); // já tinha 151 min úteis
+  assert.equal(s.firstResponse.targetMin, 120); // Média (inicial)
+  assert.equal(s.firstResponse.state, "met");
+});
+
+test("prioridade inicial: triagem local/IA, depois mudança manual", () => {
+  const triaged = mk({
+    priority: "Baixa",
+    slaEvents: [
+      ev("priority_initial", "11-09T08:00", { source: "triagem_local", toPriority: "Média" }),
+      ev("priority_initial", "11-09T08:01", { source: "ia", fromPriority: "Média", toPriority: "Alta" }),
+      ev("priority_change", "11-09T09:00", { fromPriority: "Alta", toPriority: "Baixa" }),
+      ev("priority_change", "11-09T10:00", { fromPriority: "Baixa", toPriority: "Média" }),
+    ],
+  });
+  assert.equal(initialPriority(triaged), "Alta");
+  assert.equal(initialPriority(mk({ priority: "Baixa", slaEvents: [ev("priority_change", "11-09T09:00", { fromPriority: "Urgente", toPriority: "Baixa" })] })), "Urgente");
+  assert.equal(initialPriority(mk({ priority: "Alta" })), "Alta");
 });
 
 // ───────────────────────── reaberturas ─────────────────────────
