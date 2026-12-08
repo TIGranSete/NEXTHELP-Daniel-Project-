@@ -5,10 +5,12 @@
  * Referência de calendário: America/Bahia (UTC-3 fixo), seg–sex, 07:42–12:00 e 13:30–18:00.
  * 2026-11-05 é quinta; 06 sexta; 07 sábado; 08 domingo; 09 segunda.
  */
+import "./referenceTargets.testutil"; // metas fixas dos cenários (ver arquivo)
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Comment, SlaEvent, Ticket } from "../../types";
 import { CalendarConfig, DEFAULT_CALENDAR, SLA_POLICY, dailyBusinessMinutes, slaPriorityKey } from "./config";
+import { OFFICIAL_TARGETS } from "./referenceTargets.testutil";
 import { addBusinessMinutes, addBusinessMinutesExcluding, businessMinutesBetween, isBusinessTime, mergeIntervals, nextBusinessStart, zonedTimeToUtc } from "./engine";
 import { breachesAt, computeTicketSla, formatBusinessMinutes } from "./ticketSla";
 import { computeSlaMetrics } from "./metrics";
@@ -137,8 +139,14 @@ test("metas oficiais aprovadas estão em minutos úteis; vigência ainda não at
   assert.equal(SLA_POLICY.approved, true);
   assert.equal(SLA_POLICY.activatedAt, null);
   assert.equal(cal.confirmed, true);
-  assert.deepEqual(SLA_POLICY.targets.Crítica, { firstResponseMin: 15, resolutionMin: 120 });
-  assert.deepEqual(SLA_POLICY.targets.Baixa, { firstResponseMin: 240, resolutionMin: 960 });
+  // Política vigente (2026.2): Crítica 2h/5h, Alta 5h/5h, Média e Baixa 10h/24h — horas úteis.
+  assert.equal(SLA_POLICY.version, "2026.2");
+  assert.deepEqual(OFFICIAL_TARGETS, {
+    Crítica: { firstResponseMin: 120, resolutionMin: 300 },
+    Alta: { firstResponseMin: 300, resolutionMin: 300 },
+    Média: { firstResponseMin: 600, resolutionMin: 1440 },
+    Baixa: { firstResponseMin: 600, resolutionMin: 1440 },
+  });
 });
 
 test("primeira resposta: resposta de técnico dentro e fora da meta", () => {

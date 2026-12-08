@@ -1884,9 +1884,9 @@ app.post("/api/tickets", requireAuth, async (req, res) => {
     const triage = defaultLocalTriage(title, description);
 
     // Calculate SLA limit based on local triage initially
-    let hoursToAdd = 48; // Baixa
-    if (triage.priority === "Urgente") hoursToAdd = 2;
-    else if (triage.priority === "Alta") hoursToAdd = 8;
+    let hoursToAdd = 24; // Baixa
+    if (triage.priority === "Urgente") hoursToAdd = 5;
+    else if (triage.priority === "Alta") hoursToAdd = 5;
     else if (triage.priority === "Média") hoursToAdd = 24;
 
     const tickets = await loadTickets();
@@ -2253,9 +2253,9 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
       addSlaEvent(slaEvents, { type: "priority_change", by: requesterUser, fromPriority: oldTicket.priority, toPriority: priority, breached: breachesAt({ ...oldTicket, slaEvents } as any, Date.now()) });
       
       // Recalculate SLA based on new priority
-      let hoursToAdd = 48;
-      if (priority === "Urgente") hoursToAdd = 2;
-      else if (priority === "Alta") hoursToAdd = 8;
+      let hoursToAdd = 24;
+      if (priority === "Urgente") hoursToAdd = 5;
+      else if (priority === "Alta") hoursToAdd = 5;
       else if (priority === "Média") hoursToAdd = 24;
       updatedTicket.slaLimit = new Date(new Date(oldTicket.createdAt).getTime() + 3600000 * hoursToAdd).toISOString();
     }

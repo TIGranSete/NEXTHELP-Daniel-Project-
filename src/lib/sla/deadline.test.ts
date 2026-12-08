@@ -2,6 +2,7 @@
  * Ajuste manual do prazo de resolução (`deadline_change`, sempre com justificativa).
  * Referência: 2026-11-09 é segunda-feira; America/Bahia (UTC-3).
  */
+import "./referenceTargets.testutil"; // metas fixas dos cenários (ver arquivo)
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { SlaEvent, Ticket } from "../../types";

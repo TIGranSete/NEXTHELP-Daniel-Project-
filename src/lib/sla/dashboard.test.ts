@@ -2,6 +2,7 @@
  * Testes das agregações do dashboard. Garantem que os painéis conciliam com o motor
  * (`computeSlaMetrics`) e que ausência de dados nunca vira 0% nem 100%.
  */
+import "./referenceTargets.testutil"; // metas fixas dos cenários (ver arquivo)
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Comment, SlaEvent, Ticket } from "../../types";

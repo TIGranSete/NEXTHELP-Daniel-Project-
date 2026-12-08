@@ -3,6 +3,7 @@
  * reaberturas (SLA original congelado + ciclos), prioridade inicial vs. alteração, vigência e indicadores.
  * Referência: 2026-11-09 é segunda-feira; America/Bahia (UTC-3).
  */
+import "./referenceTargets.testutil"; // metas fixas dos cenários (ver arquivo)
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Comment, SlaEvent, Ticket } from "../../types";

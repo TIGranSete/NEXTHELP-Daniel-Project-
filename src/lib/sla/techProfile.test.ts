@@ -2,6 +2,7 @@
  * SLA e TMA do técnico no perfil: casos CONHECIDOS (calculados à mão) respeitando expediente, pausas e a política.
  * Calendário: seg–sex 07:42–12:00 e 13:30–18:00, America/Bahia. 2026-11-09 é segunda-feira.
  */
+import "./referenceTargets.testutil"; // metas fixas dos cenários (ver arquivo)
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Comment, SlaEvent, Ticket } from "../../types";

@@ -85,14 +85,14 @@ export interface SlaPolicy {
 }
 
 export const SLA_POLICY: SlaPolicy = {
-  version: "2026.1",
+  version: "2026.2",
   approved: true,
   activatedAt: null,
   targets: {
-    Crítica: { firstResponseMin: 15, resolutionMin: 120 },
-    Alta: { firstResponseMin: 30, resolutionMin: 240 },
-    Média: { firstResponseMin: 120, resolutionMin: 480 },
-    Baixa: { firstResponseMin: 240, resolutionMin: 960 },
+    Crítica: { firstResponseMin: 120, resolutionMin: 300 },
+    Alta: { firstResponseMin: 300, resolutionMin: 300 },
+    Média: { firstResponseMin: 600, resolutionMin: 1440 },
+    Baixa: { firstResponseMin: 600, resolutionMin: 1440 },
   },
   nearDueRatio: 0.25,
   priorityChangeRule: "keep-elapsed-new-target",
