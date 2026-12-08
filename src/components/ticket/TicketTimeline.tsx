@@ -41,6 +41,8 @@ function parseSystemLine(line: string): Omit<TimelineEvent, "id" | "timestamp"> 
     const [, from, to] = m;
     if (isDone(to)) return { kind: "finish", title: "Chamado finalizado", description: `Status: ${from} → ${to}` };
     if (isDone(from)) return { kind: "reopen", title: "Chamado reaberto", description: `Status: ${from} → ${to}` };
+    if (to === "Aguardando Solicitante") return { kind: "status", title: "Aguardando resposta do solicitante", description: `Status: ${from} → ${to}` };
+    if (from === "Aguardando Solicitante") return { kind: "start", title: `Atendimento retomado`, description: `Status: ${from} → ${to}` };
     return { kind: to === "Em Atendimento" ? "start" : "status", title: `Status: ${to}`, description: `De ${from} para ${to}` };
   }
   if ((m = /^Prioridade alterada de \*\*(.+?)\*\* para \*\*(.+?)\*\*/.exec(L))) {

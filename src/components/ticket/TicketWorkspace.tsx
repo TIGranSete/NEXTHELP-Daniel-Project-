@@ -89,7 +89,7 @@ export default function TicketWorkspace(p: TicketWorkspaceProps) {
   const [tab, setTab] = useState<"chat" | "info" | "activity">("chat");
   const [reopenOpen, setReopenOpen] = useState(false);
   const [deadlineOpen, setDeadlineOpen] = useState(false);
-  const [awaitReply, setAwaitReply] = useState(false);
+  const [togglingWait, setTogglingWait] = useState(false);
   const now = useNow(60_000);
   // Vencimento exibido = motor de SLA (horas úteis). O campo legado `slaLimit` não é mais mostrado.
   const slaView = computeTicketSla(ticket, now);
@@ -127,7 +127,22 @@ export default function TicketWorkspace(p: TicketWorkspaceProps) {
   const waitingSince = waiting ? pauseEvents[pauseEvents.length - 1]?.at ?? null : null;
   // Mensagens do técnico que colocaram o chamado em espera pelo solicitante.
   const waitingMsgIds = new Set(pauseEvents.map((e) => e.commentId).filter(Boolean) as string[]);
-  const canAwaitRequester = isTechUser && isMine && !finished && !waiting;
+  // A caixinha É o status: marcar coloca em "Aguardando Solicitante" na hora; desmarcar volta a atender.
+  const canAwaitRequester = isTechUser && isMine && !finished;
+  const toggleWaiting = async (on: boolean) => {
+    if (togglingWait || on === waiting) return;
+    setTogglingWait(true);
+    try {
+      await p.onUpdateMeta(
+        ticket.id,
+        (on
+          ? { status: "Aguardando Solicitante", pauseReason: "Aguardando resposta do solicitante" }
+          : { status: "Em Atendimento" }) as Partial<Ticket>,
+      );
+    } finally {
+      setTogglingWait(false);
+    }
+  };
   const canEditDue = isTechUser && isMine && !finished && slaView.applicable;
   const lastDueChange = slaView.deadlineChanges[slaView.deadlineChanges.length - 1];
 
@@ -588,19 +603,24 @@ export default function TicketWorkspace(p: TicketWorkspaceProps) {
               </div>
             )}
             {canAwaitRequester && (
-              <label className={`mb-2 inline-flex items-center gap-2 h-7 px-2.5 rounded-full border text-xs font-medium cursor-pointer select-none transition-colors duration-150 ${
-                awaitReply ? "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400" : "bg-surface border-default text-secondary hover:text-primary"
-              }`} title="Ao enviar, o status vai para Aguardando Solicitante e o SLA de resolução pausa até ele responder.">
-                <input type="checkbox" className="accent-amber-600 h-3.5 w-3.5 cursor-pointer" checked={awaitReply} onChange={(e) => setAwaitReply(e.target.checked)} />
+              <label className={`mb-2 inline-flex items-center gap-2 h-7 px-2.5 rounded-full border text-xs font-medium select-none transition-colors duration-150 ${togglingWait ? "opacity-60 cursor-wait" : "cursor-pointer"} ${
+                waiting ? "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400" : "bg-surface border-default text-secondary hover:text-primary"
+              }`} title={waiting
+                ? "Desmarque para voltar a Em Atendimento (o SLA de resolução volta a contar). A resposta do solicitante também retoma sozinha."
+                : "Marque para mudar o status para Aguardando Solicitante agora; o SLA de resolução pausa até ele responder."}>
+                <input
+                  type="checkbox"
+                  className="accent-amber-600 h-3.5 w-3.5 cursor-pointer disabled:cursor-wait"
+                  checked={waiting}
+                  disabled={togglingWait}
+                  onChange={(e) => toggleWaiting(e.target.checked)}
+                />
                 <Hourglass className="h-3.5 w-3.5" aria-hidden />
                 Aguardar resposta do solicitante
               </label>
             )}
             <form
-              onSubmit={(e) => {
-                p.onSubmitComment(e, { awaitRequester: canAwaitRequester && awaitReply });
-                setAwaitReply(false);
-              }}
+              onSubmit={(e) => p.onSubmitComment(e)}
               className="flex items-center gap-2"
             >
               <input
