@@ -285,6 +285,12 @@ function requireTech(req: express.Request, res: express.Response, next: express.
   next();
 }
 
+// Visibilidade de chamados: técnicos veem todos; o solicitante (colaborador) só os próprios.
+// A regra vale no SERVIDOR — a tela também filtra, mas não é ela que protege os dados.
+function canSeeTicket(user: AuthedUser, ticket: Pick<Ticket, "requesterName">): boolean {
+  return user.role === "tecnico" || ticket.requesterName === user.name;
+}
+
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
 
@@ -1041,7 +1047,7 @@ app.post("/api/triage", requireAuth, async (req, res) => {
 });
 
 // Supabase diagnostics and setup endpoints
-app.get("/api/supabase/status", async (req, res) => {
+app.get("/api/supabase/status", requireAuth, requireTech, async (req, res) => {
   try {
     const status = await testSupabaseConnection();
     res.json({
@@ -1670,7 +1676,11 @@ app.delete("/api/users/:id/photo", requireAuth, requireTech, async (req, res) =>
 // List all users (collaborators)
 app.get("/api/users", requireAuth, async (req, res) => {
   try {
-    const users = await loadUsers();
+    const viewer: SessionRecord = (req as any).authUser;
+    // Colaborador vê só a equipe de TI (status online) e a si mesmo — não a lista da empresa.
+    const users = (await loadUsers()).filter((u) =>
+      viewer.role === "tecnico" || u.role === "tecnico" || (u.email || "").toLowerCase() === (viewer.email || "").toLowerCase()
+    );
     const now = Date.now();
     const photos = loadPhotos();
     const usersWithStatus = users.map(u => {
@@ -1861,7 +1871,8 @@ app.delete("/api/users/:id", requireAuth, requireTech, async (req, res) => {
 // List all tickets
 app.get("/api/tickets", requireAuth, async (req, res) => {
   try {
-    const tickets = await loadTickets();
+    const authUser: SessionRecord = (req as any).authUser;
+    const tickets = (await loadTickets()).filter((t) => canSeeTicket(authUser, t));
     // Sort by createdAt descending
     tickets.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     res.json(tickets);
@@ -1874,7 +1885,12 @@ app.get("/api/tickets", requireAuth, async (req, res) => {
 // Create a new ticket
 app.post("/api/tickets", requireAuth, async (req, res) => {
   try {
-    const { title, description, requesterName, requesterDepartment, screenshot, projectDeadline, attachments } = req.body;
+    const creator: SessionRecord = (req as any).authUser;
+    const isTechCreator = creator.role === "tecnico";
+    // Só o técnico abre chamado em nome de outra pessoa ou como projeto; o colaborador abre para si.
+    const requesterName = isTechCreator ? req.body.requesterName : creator.name;
+    const projectDeadline = isTechCreator ? req.body.projectDeadline : undefined;
+    const { title, description, requesterDepartment, screenshot, attachments } = req.body;
 
     if (!title || !description || !requesterName || !requesterDepartment) {
       return res.status(400).json({ error: "Título, descrição, solicitante e departamento são obrigatórios." });
@@ -2066,6 +2082,19 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
     }
 
     const oldTicket = tickets[index];
+    const actorUser: SessionRecord = (req as any).authUser;
+    if (!canSeeTicket(actorUser, oldTicket)) {
+      return res.status(404).json({ error: "Chamado não encontrado." });
+    }
+    // O solicitante (colaborador) só pode REABRIR o próprio chamado; o resto é da equipe de TI.
+    if (actorUser.role !== "tecnico") {
+      const techOnly = [priority, category, assignedTo, projectDeadline, requesterDepartment, pauseReason, resolutionDueAt, dueChangeReason]
+        .some((v) => v !== undefined) || (requesterName !== undefined && requesterName !== oldTicket.requesterName);
+      const isReopen = status !== undefined && FINAL_STATUSES.includes(oldTicket.status) && !FINAL_STATUSES.includes(status);
+      if (techOnly || (status !== undefined && status !== oldTicket.status && !isReopen)) {
+        return res.status(403).json({ error: "Apenas a equipe de TI pode alterar este chamado. Você pode reabri-lo se o problema voltar." });
+      }
+    }
     const updatedTicket = { ...oldTicket };
 
     // Validation: prevent another technician/user from modifying an already assigned ticket (stealing, priority change, category change, finalization).
@@ -2073,7 +2102,8 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
     // assigned tech(s), checked right below, may act on an assigned ticket.
     if (oldTicket.assignedTo) {
       const assignedTechs = oldTicket.assignedTo.split(",").map(s => s.trim()).filter(Boolean);
-      if (requesterUser && !assignedTechs.includes(requesterUser)) {
+      // Vale entre técnicos. O solicitante já foi limitado acima a reabrir o próprio chamado.
+      if (actorUser.role === "tecnico" && requesterUser && !assignedTechs.includes(requesterUser)) {
         const isChangingAssignedTo = assignedTo !== undefined && assignedTo !== oldTicket.assignedTo;
         const isChangingPriority = priority !== undefined && priority !== oldTicket.priority;
         const isChangingStatus = status !== undefined && status !== oldTicket.status;
@@ -2341,6 +2371,9 @@ app.post("/api/tickets/:id/comments", requireAuth, async (req, res) => {
     }
 
     const ticket = tickets[index];
+    if (!canSeeTicket(authUser, ticket)) {
+      return res.status(404).json({ error: "Chamado não encontrado." });
+    }
     const newComment: Comment = {
       id: `c-${Date.now()}`,
       authorName,
