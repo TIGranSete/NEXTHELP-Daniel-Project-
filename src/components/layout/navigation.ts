@@ -36,12 +36,12 @@ export interface NavGroup {
  * Permissões idênticas às do header antigo: Fila para todos; demais só para TI.
  */
 /**
- * Módulo "Projetos em Andamento": DESATIVADO por ora (não é necessário no momento).
- * O código e os dados foram preservados; para reativar basta mudar para `true`.
+ * Módulo "Projetos em Andamento": ATIVO (reativado em 12/2026 para registrar projetos).
+ * Para desativar de novo basta mudar para `false`.
  * Enquanto estiver desativado: o item some do menu, a Fila mostra também os chamados que têm prazo
  * de projeto (para não ficarem invisíveis) e o formulário de Novo Chamado não oferece "Projeto".
  */
-export const PROJECTS_MODULE_ENABLED = false;
+export const PROJECTS_MODULE_ENABLED = true;
 
 const ALL_NAV_GROUPS: NavGroup[] = [
   {

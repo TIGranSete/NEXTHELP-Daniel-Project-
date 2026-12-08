@@ -19,6 +19,9 @@
  *    violações já ocorridas ficam travadas no evento. A classificação inicial (triagem local/IA)
  *    não é "mudança".
  *  - Chamados anteriores à ativação da política não são reavaliados (`era: "legacy"`).
+ *  - Ajuste manual de prazo (`deadline_change`, sempre com justificativa): a meta de resolução passa a
+ *    ser o tempo útil entre a abertura e o novo vencimento (descontadas as pausas até o ajuste). Pausas
+ *    posteriores continuam adiando o vencimento. Violação já ocorrida no instante do ajuste fica travada.
  */
 import type { ReopenCategory, SlaEvent, SlaResolutionSnapshot, Ticket } from "../../types";
 import { CalendarConfig, DEFAULT_CALENDAR, SLA_POLICY, SlaPolicy, SlaPriorityKey, slaPriorityKey } from "./config";
@@ -82,6 +85,14 @@ export interface PriorityHistoryItem {
   suggested?: string;
 }
 
+export interface DeadlineChange {
+  at: number;
+  by: string;
+  reason: string;
+  fromDueAt: number | null;
+  toDueAt: number;
+}
+
 export interface TicketSla {
   applicable: boolean;
   /** Motivo quando não aplicável. */
@@ -99,6 +110,8 @@ export interface TicketSla {
   reopened: boolean;
   pauses: PausePeriod[];
   waitingRequester: boolean;
+  /** Ajustes manuais do vencimento da resolução (com justificativa), em ordem. */
+  deadlineChanges: DeadlineChange[];
   priorityHistory: PriorityHistoryItem[];
   integrity: IntegrityReport;
 }
@@ -217,12 +230,39 @@ function latched(ticket: Ticket, untilMs: number): { firstResponse: boolean; res
   let firstResponse = false;
   let resolution = false;
   for (const e of ticket.slaEvents || []) {
-    if (e.type === "priority_change" && e.breached && Date.parse(e.at) <= untilMs) {
+    if ((e.type === "priority_change" || e.type === "deadline_change") && e.breached && Date.parse(e.at) <= untilMs) {
       firstResponse ||= !!e.breached.firstResponse;
       resolution ||= !!e.breached.resolution;
     }
   }
   return { firstResponse, resolution };
+}
+
+/** Ajustes manuais de prazo válidos, em ordem cronológica. */
+export function deadlineChanges(ticket: Ticket): DeadlineChange[] {
+  const out: DeadlineChange[] = [];
+  for (const e of ticket.slaEvents || []) {
+    if (e.type !== "deadline_change") continue;
+    const at = Date.parse(e.at);
+    const to = Date.parse(e.toDueAt || "");
+    if (!Number.isFinite(at) || !Number.isFinite(to)) continue;
+    const from = e.fromDueAt ? Date.parse(e.fromDueAt) : NaN;
+    out.push({ at, by: e.by, reason: e.reason || "", fromDueAt: Number.isFinite(from) ? from : null, toDueAt: to });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Meta de resolução (minutos úteis) definida pelo último ajuste manual feito até `untilMs`, ou `null`
+ * se não houve ajuste. Pausas anteriores ao ajuste não contam; as posteriores adiam o vencimento.
+ */
+function adjustedResolutionTarget(cfg: CalendarConfig, startMs: number, changes: DeadlineChange[], pauses: PausePeriod[], untilMs: number): number | null {
+  let last: DeadlineChange | null = null;
+  for (const c of changes) if (c.at <= untilMs) last = c;
+  if (!last) return null;
+  const cut = last.at;
+  const excl: Interval[] = pauses.filter((p) => p.startAt < cut).map((p) => ({ start: p.startAt, end: Math.min(p.endAt ?? cut, cut) }));
+  return businessMinutesExcluding(cfg, startMs, last.toDueAt, excl);
 }
 
 const empty = (targetMin: number, state: SlaState): ClockResult => ({
@@ -260,7 +300,7 @@ export function computeTicketSla(ticket: Ticket, nowMs: number, ctx: SlaContext 
     applicable: false, reason, ...base,
     firstResponse: { ...empty(0, "not_applicable"), respondedAt: null },
     resolution: { ...empty(0, "not_applicable"), resolvedAt: null, pausedBusinessMin: 0, source: null },
-    cycles: [], reopened: false, pauses: [], waitingRequester: false, priorityHistory: [], integrity: { ok: true, problems: [] },
+    cycles: [], reopened: false, pauses: [], waitingRequester: false, deadlineChanges: [], priorityHistory: [], integrity: { ok: true, problems: [] },
   });
 
   if (!Number.isFinite(startMs)) return na("Data de abertura inválida");
@@ -315,7 +355,10 @@ export function computeTicketSla(ticket: Ticket, nowMs: number, ctx: SlaContext 
   }
 
   // ── Resolução ORIGINAL ──
-  const resTargetNow = targets.resolutionMin;
+  const changes = deadlineChanges(ticket);
+  // Meta vigente em `untilMs`: a do último ajuste manual de prazo, ou a da política.
+  const resTargetAt = (untilMs: number) => adjustedResolutionTarget(cfg, startMs, changes, pauses, untilMs) ?? targets.resolutionMin;
+  const resTargetNow = resTargetAt(resolvedAt ?? nowMs);
   const pausedNow = pauses.length > 0 && pauses[pauses.length - 1].endAt === null && !isFinal;
   let resolution: TicketSla["resolution"];
 
@@ -360,7 +403,7 @@ export function computeTicketSla(ticket: Ticket, nowMs: number, ctx: SlaContext 
   return {
     applicable: true, ...base,
     firstResponse: { ...first, respondedAt },
-    resolution, cycles, reopened, pauses, waitingRequester: pausedNow,
+    resolution, cycles, reopened, pauses, waitingRequester: pausedNow, deadlineChanges: changes,
     priorityHistory: priorityHistory(ticket),
     integrity: verifySlaEvents(ticket.slaEvents, { resolvedBeforeTrail: entries[0]?.kind === "resolve" && entries[0].source === "log" }),
   };

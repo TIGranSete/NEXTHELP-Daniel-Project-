@@ -33,7 +33,7 @@ import {
   type ResetCodeRecord,
 } from "./src/lib/passwordResetCode";
 import { isMailConfigured, sendPasswordResetCode } from "./mailer";
-import { REOPEN_CATEGORIES, REOPEN_MIN_REASON_LENGTH } from "./src/lib/sla/config";
+import { DEADLINE_MAX_AHEAD_DAYS, DEADLINE_MIN_REASON_LENGTH, REOPEN_CATEGORIES, REOPEN_MIN_REASON_LENGTH } from "./src/lib/sla/config";
 import type { SlaEvent } from "./src/types";
 import {
   isSupabaseConfigured,
@@ -2054,7 +2054,7 @@ function formatDuration(ms: number): string {
 app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
-    const { status, priority, category, assignedTo, projectDeadline, requesterName, requesterDepartment, pauseReason, reopenReason, reopenCategory } = req.body;
+    const { status, priority, category, assignedTo, projectDeadline, requesterName, requesterDepartment, pauseReason, reopenReason, reopenCategory, resolutionDueAt, dueChangeReason } = req.body;
     // Server-verified identity — not something the client can spoof via the body anymore.
     const requesterUser: string = (req as any).authUser.name;
 
@@ -2080,8 +2080,9 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
         const isChangingCategory = category !== undefined && category !== oldTicket.category;
         const isChangingDeadline = projectDeadline !== undefined && projectDeadline !== oldTicket.projectDeadline;
         const isChangingRequester = requesterName !== undefined && requesterName !== oldTicket.requesterName;
+        const isChangingDueDate = resolutionDueAt !== undefined;
 
-        if (isChangingAssignedTo || isChangingPriority || isChangingStatus || isChangingCategory || isChangingDeadline || isChangingRequester) {
+        if (isChangingAssignedTo || isChangingPriority || isChangingStatus || isChangingCategory || isChangingDeadline || isChangingRequester || isChangingDueDate) {
           return res.status(403).json({ 
             error: `Este chamado já está atribuído a ${oldTicket.assignedTo}. Apenas os técnicos responsáveis podem alterar suas informações, transferi-lo ou finalizá-lo.` 
           });
@@ -2132,6 +2133,40 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
         return res.status(400).json({ error: `Descreva o motivo da reabertura (mínimo de ${REOPEN_MIN_REASON_LENGTH} caracteres).` });
       }
     }
+    // Alteração do vencimento da resolução: só técnico responsável, sempre com justificativa auditada.
+    const wantsDueChange = resolutionDueAt !== undefined && resolutionDueAt !== null && resolutionDueAt !== "";
+    const dueReasonText = typeof dueChangeReason === "string" ? dueChangeReason.trim() : "";
+    const newDueMs = wantsDueChange ? Date.parse(String(resolutionDueAt)) : NaN;
+    if (wantsDueChange) {
+      const actor = (req as any).authUser;
+      const techs = oldTicket.assignedTo ? oldTicket.assignedTo.split(",").map((s) => s.trim()).filter(Boolean) : [];
+      if (actor.role !== "tecnico") {
+        return res.status(403).json({ error: "Apenas técnicos podem alterar o prazo do chamado." });
+      }
+      if (!techs.includes(actor.name)) {
+        return res.status(403).json({ error: "Apenas um técnico responsável pelo chamado pode alterar o prazo." });
+      }
+      if (FINAL_STATUSES.includes(oldTicket.status)) {
+        return res.status(400).json({ error: "Chamado encerrado não pode ter o prazo alterado. Reabra-o primeiro." });
+      }
+      if (oldTicket.projectDeadline) {
+        return res.status(400).json({ error: "Este chamado é um projeto com prazo próprio; altere o prazo do projeto." });
+      }
+      if (!Number.isFinite(newDueMs)) {
+        return res.status(400).json({ error: "Informe uma data e hora válidas para o novo prazo." });
+      }
+      const nowMs = Date.now();
+      if (newDueMs <= nowMs + 60_000) {
+        return res.status(400).json({ error: "O novo prazo precisa ser no futuro." });
+      }
+      if (newDueMs > nowMs + DEADLINE_MAX_AHEAD_DAYS * 86_400_000) {
+        return res.status(400).json({ error: `O novo prazo não pode passar de ${DEADLINE_MAX_AHEAD_DAYS} dias a partir de hoje.` });
+      }
+      if (dueReasonText.length < DEADLINE_MIN_REASON_LENGTH) {
+        return res.status(400).json({ error: `Justifique a alteração do prazo (mínimo de ${DEADLINE_MIN_REASON_LENGTH} caracteres).` });
+      }
+    }
+
     const slaEvents: SlaEvent[] = [...(oldTicket.slaEvents || [])];
     const wasPaused = isSlaPaused(oldTicket);
 
@@ -2154,6 +2189,17 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
       } else {
         changeLog.push(`Prazo limite do projeto removido`);
       }
+    }
+
+    if (wantsDueChange) {
+      const nowMs = Date.now();
+      const current = computeTicketSla({ ...oldTicket, slaEvents } as any, nowMs);
+      const fromDueAt = current.resolution.dueAt !== null ? new Date(current.resolution.dueAt).toISOString() : null;
+      const toDueAt = new Date(newDueMs).toISOString();
+      const reason = dueReasonText.replace(/\s+/g, " ").slice(0, 500);
+      addSlaEvent(slaEvents, { type: "deadline_change", by: requesterUser, fromDueAt, toDueAt, reason, breached: breachesAt({ ...oldTicket, slaEvents } as any, nowMs) });
+      const fmt = (iso: string) => new Date(iso).toLocaleString("pt-BR", { timeZone: "America/Bahia", dateStyle: "short", timeStyle: "short" });
+      changeLog.push(`Prazo de resolução alterado${fromDueAt ? ` de **${fmt(fromDueAt)}**` : ""} para **${fmt(toDueAt)}** — Justificativa: **${reason}**`);
     }
 
     if (status && status !== oldTicket.status) {
@@ -2277,7 +2323,7 @@ app.patch("/api/tickets/:id", requireAuth, async (req, res) => {
 app.post("/api/tickets/:id/comments", requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
-    const { content, attachmentUrl, attachmentName } = req.body;
+    const { content, attachmentUrl, attachmentName, awaitRequester } = req.body;
     // Author is the verified session, not whatever the client claims.
     const authUser: SessionRecord = (req as any).authUser;
     const authorName = authUser.name;
@@ -2322,6 +2368,28 @@ app.post("/api/tickets/:id/comments", requireAuth, async (req, res) => {
         authorRole: "system",
         content: `Status alterado de **${WAITING_STATUS}** para **${back}**
 SLA de resolução retomado: resposta do solicitante`,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    // Resposta do técnico com a flag "aguardar solicitante": o chamado passa a esperar a resposta
+    // do solicitante e o SLA de resolução fica pausado (retoma sozinho quando ele responder).
+    const techs = ticket.assignedTo ? ticket.assignedTo.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    if (
+      awaitRequester === true && authorRole === "tecnico" && techs.includes(authorName) &&
+      !FINAL_STATUSES.includes(ticket.status) && ticket.status !== WAITING_STATUS && !isSlaPaused(ticket)
+    ) {
+      const events: SlaEvent[] = [...(ticket.slaEvents || [])];
+      const from = ticket.status;
+      addSlaEvent(events, { type: "pause", by: authorName, reason: "Aguardando resposta do solicitante", trigger: "tech_reply", commentId: newComment.id, fromStatus: from, toStatus: WAITING_STATUS });
+      ticket.slaEvents = events;
+      ticket.status = WAITING_STATUS as Ticket["status"];
+      ticket.comments.push({
+        id: `sys-log-${Date.now()}-w`,
+        authorName: "Sistema GRAN7 HELP",
+        authorRole: "system",
+        content: `Status alterado de **${from}** para **${WAITING_STATUS}**
+SLA de resolução pausado: **Aguardando resposta do solicitante**`,
         timestamp: new Date().toISOString(),
       });
     }

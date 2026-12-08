@@ -7,7 +7,7 @@
  * anon sobrescreva a linha. A garantia forte exige a tabela própria proposta no documento.
  */
 import type { SlaEvent } from "../../types";
-import { REOPEN_CATEGORIES, REOPEN_MIN_REASON_LENGTH } from "./config";
+import { DEADLINE_MIN_REASON_LENGTH, REOPEN_CATEGORIES, REOPEN_MIN_REASON_LENGTH } from "./config";
 
 const order = (a: SlaEvent, b: SlaEvent) => {
   if (a.seq != null && b.seq != null && a.seq !== b.seq) return a.seq - b.seq;
@@ -73,6 +73,10 @@ export function verifySlaEvents(events: SlaEvent[] | undefined, opts: { resolved
           firstResolves++;
           if (!e.snapshot) problems.push(`Primeira resolução ${e.id} sem registro do SLA original.`);
         }
+        break;
+      case "deadline_change":
+        if (!e.reason || e.reason.trim().length < DEADLINE_MIN_REASON_LENGTH) problems.push(`Alteração de prazo ${e.id} sem justificativa descritiva.`);
+        if (!e.toDueAt || !Number.isFinite(Date.parse(e.toDueAt))) problems.push(`Alteração de prazo ${e.id} sem novo vencimento válido.`);
         break;
       case "reopen":
         if (!resolved) problems.push(`Reabertura sem resolução anterior (${e.id}).`);

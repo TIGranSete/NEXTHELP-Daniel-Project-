@@ -1,5 +1,5 @@
 import React from "react";
-import { Activity, ArrowUpDown, CheckCircle2, FolderTree, PlayCircle, Plus, RotateCcw, Sparkles, UserCheck, UserMinus, UserPen, Info } from "lucide-react";
+import { Activity, ArrowUpDown, CalendarClock, CheckCircle2, FolderTree, PlayCircle, Plus, RotateCcw, Sparkles, UserCheck, UserMinus, UserPen, Info } from "lucide-react";
 import type { Ticket } from "../../types";
 import RichText, { stripMarkdown } from "./RichText";
 
@@ -17,7 +17,7 @@ import RichText, { stripMarkdown } from "./RichText";
  *  - o horário exato da triagem quando ela roda depois da abertura (só há createdAt/updatedAt);
  *  - alterações feitas antes de o servidor passar a registrar o log não aparecem.
  */
-export type TimelineKind = "opened" | "triage" | "assign" | "unassign" | "start" | "status" | "finish" | "reopen" | "priority" | "category" | "requester" | "info";
+export type TimelineKind = "opened" | "triage" | "assign" | "unassign" | "start" | "status" | "finish" | "reopen" | "priority" | "category" | "requester" | "deadline" | "info";
 
 export interface TimelineEvent {
   id: string;
@@ -63,6 +63,10 @@ function parseSystemLine(line: string): Omit<TimelineEvent, "id" | "timestamp"> 
   }
   if ((m = /^Chamado reaberto \((.+?)\):\s*(.+)$/.exec(L))) {
     return { kind: "info", title: "Motivo da reabertura", description: `${m[1]} — ${stripMarkdown(m[2])}` };
+  }
+  if ((m = /^Prazo de resolução alterado(?: de \*\*(.+?)\*\*)? para \*\*(.+?)\*\*(?: — Justificativa: (.+))?$/.exec(L))) {
+    const [, from, to, why] = m;
+    return { kind: "deadline", title: "Prazo de resolução alterado", description: `${from ? `De ${from} para ${to}` : `Novo prazo: ${to}`}${why ? ` • Justificativa: ${stripMarkdown(why)}` : ""}` };
   }
   if ((m = /^SLA de resolução pausado:\s*(.+)$/.exec(L))) {
     return { kind: "status", title: "SLA de resolução pausado", description: stripMarkdown(m[1]) };
@@ -133,6 +137,7 @@ const ICON: Record<TimelineKind, { icon: React.ElementType; tone: string }> = {
   priority: { icon: ArrowUpDown, tone: "bg-amber-500/10 text-amber-700 dark:text-amber-400" },
   category: { icon: FolderTree, tone: "bg-surface-2 text-secondary" },
   requester: { icon: UserPen, tone: "bg-surface-2 text-secondary" },
+  deadline: { icon: CalendarClock, tone: "bg-amber-500/10 text-amber-700 dark:text-amber-400" },
   info: { icon: Info, tone: "bg-surface-2 text-secondary" },
 };
 

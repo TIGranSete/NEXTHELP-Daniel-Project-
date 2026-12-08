@@ -1,17 +1,18 @@
 import React, { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
-  ArrowLeft, Bell, BellRing, Building, Calendar, Camera, Check, CheckCircle, Clock, Eye, FileText, Headphones, Info, Layers,
+  ArrowLeft, Bell, BellRing, Building, Calendar, CalendarClock, Camera, Hourglass, Check, CheckCircle, Clock, Eye, FileText, Headphones, Info, Layers,
   MessageSquare, Paperclip, RefreshCw, Send, Sparkles, Trash2, Upload, User as UserIcon, UserPlus, X, Activity as ActivityIcon, ClipboardList,
 } from "lucide-react";
 import type { ReopenCategory, Ticket, User, UserSession } from "../../types";
-import { Pill, SlaBadge } from "../ui/Badges";
+import { Pill, SlaBadge, WaitingRequesterFlag } from "../ui/Badges";
 import { STATUS_TONE, PRIORITY_TONE } from "../ui/Badges";
 import { TONE } from "../ui/StatCard";
 import { REVEAL } from "../transition/workspaceReveal";
 import TicketTimeline from "./TicketTimeline";
 import TicketSlaPanel from "./TicketSlaPanel";
 import ReopenDialog from "./ReopenDialog";
+import DeadlineDialog from "./DeadlineDialog";
 import { computeTicketSla } from "../../lib/sla/ticketSla";
 import { useNow } from "../../hooks/useNow";
 
@@ -39,7 +40,8 @@ export interface TicketWorkspaceProps {
   onClearAttachment: () => void;
   /** Lê/comprime o arquivo e o coloca como anexo do próximo comentário. */
   onAttachFile: (file: File, fallbackName?: string) => void;
-  onSubmitComment: (e: React.FormEvent) => void;
+  /** `awaitRequester`: o técnico pede resposta do solicitante (status muda e o SLA pausa). */
+  onSubmitComment: (e: React.FormEvent, opts?: { awaitRequester?: boolean }) => void;
   onBack: () => void;
   reduceMotion: boolean;
 }
@@ -86,6 +88,8 @@ export default function TicketWorkspace(p: TicketWorkspaceProps) {
   const { ticket, currentSession, isTechUser, isAssignedToOther } = p;
   const [tab, setTab] = useState<"chat" | "info" | "activity">("chat");
   const [reopenOpen, setReopenOpen] = useState(false);
+  const [deadlineOpen, setDeadlineOpen] = useState(false);
+  const [awaitReply, setAwaitReply] = useState(false);
   const now = useNow(60_000);
   // Vencimento exibido = motor de SLA (horas úteis). O campo legado `slaLimit` não é mais mostrado.
   const slaView = computeTicketSla(ticket, now);
@@ -117,6 +121,15 @@ export default function TicketWorkspace(p: TicketWorkspaceProps) {
   const priorityTone = PRIORITY_TONE[ticket.priority] ?? "neutral";
   const finished = ticket.status === "Resolvido" || ticket.status === "Fechado";
   const notifOn = p.notificationPermission === "granted";
+  const isMine = assignedTechs.includes(currentSession.name);
+  const waiting = ticket.status === "Aguardando Solicitante";
+  const pauseEvents = (ticket.slaEvents || []).filter((e) => e.type === "pause");
+  const waitingSince = waiting ? pauseEvents[pauseEvents.length - 1]?.at ?? null : null;
+  // Mensagens do técnico que colocaram o chamado em espera pelo solicitante.
+  const waitingMsgIds = new Set(pauseEvents.map((e) => e.commentId).filter(Boolean) as string[]);
+  const canAwaitRequester = isTechUser && isMine && !finished && !waiting;
+  const canEditDue = isTechUser && isMine && !finished && slaView.applicable;
+  const lastDueChange = slaView.deadlineChanges[slaView.deadlineChanges.length - 1];
 
   const tabs: { id: typeof tab; label: string; icon: React.ElementType; cls: string }[] = [
     { id: "chat", label: "Conversa", icon: MessageSquare, cls: "" },
@@ -191,6 +204,7 @@ export default function TicketWorkspace(p: TicketWorkspaceProps) {
           ) : (
             <Pill tone={statusTone}>{ticket.status === "Aberto" ? "Pendente" : ticket.status}</Pill>
           )}
+          {waiting && <WaitingRequesterFlag since={waitingSince} />}
         </div>
       </motion.header>
 
@@ -230,8 +244,30 @@ export default function TicketWorkspace(p: TicketWorkspaceProps) {
                     : slaView.waitingRequester ? "Pausado" : "—"}
                 </span>
                 <SlaBadge label={p.slaLabel} />
+                {canEditDue && (
+                  <button
+                    type="button"
+                    onClick={() => setDeadlineOpen(true)}
+                    className="h-7 px-2 inline-flex items-center gap-1 rounded-md border border-default bg-surface hover:bg-surface-2 text-[11px] font-semibold text-secondary hover:text-primary transition-colors duration-150 cursor-pointer"
+                    title="Alterar o prazo de resolução (exige justificativa)"
+                  >
+                    <CalendarClock className="h-3.5 w-3.5" aria-hidden />
+                    Alterar prazo
+                  </button>
+                )}
               </span>
             </InfoRow>
+            {lastDueChange && (
+              <div className="mt-1 mb-1 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2 text-[12px] text-secondary">
+                <span className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-400">
+                  <CalendarClock className="h-3.5 w-3.5" aria-hidden />
+                  Prazo alterado manualmente{slaView.deadlineChanges.length > 1 ? ` (${slaView.deadlineChanges.length}×)` : ""}
+                </span>
+                <span className="block mt-0.5">
+                  Por {lastDueChange.by} em {fmtDate(new Date(lastDueChange.at).toISOString())} {fmtTime(new Date(lastDueChange.at).toISOString())}: <em className="not-italic text-primary">{lastDueChange.reason}</em>
+                </span>
+              </div>
+            )}
             {ticket.projectDeadline && (
               <InfoRow icon={Calendar} label="Limite do projeto">
                 <span className="font-medium text-emerald-700 dark:text-emerald-400">
@@ -507,6 +543,12 @@ export default function TicketWorkspace(p: TicketWorkspaceProps) {
                           <time dateTime={c.timestamp} className="text-[11px] text-muted tabular-nums">{fmtTime(c.timestamp)}</time>
                         </div>
                         <p className="whitespace-pre-line break-words text-primary">{c.content}</p>
+                        {waitingMsgIds.has(c.id) && (
+                          <span className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                            <Hourglass className="h-3 w-3" aria-hidden />
+                            Aguardando resposta do solicitante
+                          </span>
+                        )}
                         {c.attachmentUrl && (
                           <div className="mt-2 p-2 rounded-lg border border-default bg-surface flex items-center gap-2">
                             {c.attachmentUrl.startsWith("data:image/") ? (
@@ -545,7 +587,22 @@ export default function TicketWorkspace(p: TicketWorkspaceProps) {
                 <button type="button" onClick={p.onClearAttachment} className="p-1 rounded text-secondary hover:text-primary cursor-pointer" aria-label="Remover anexo"><X className="h-3.5 w-3.5" /></button>
               </div>
             )}
-            <form onSubmit={p.onSubmitComment} className="flex items-center gap-2">
+            {canAwaitRequester && (
+              <label className={`mb-2 inline-flex items-center gap-2 h-7 px-2.5 rounded-full border text-xs font-medium cursor-pointer select-none transition-colors duration-150 ${
+                awaitReply ? "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400" : "bg-surface border-default text-secondary hover:text-primary"
+              }`} title="Ao enviar, o status vai para Aguardando Solicitante e o SLA de resolução pausa até ele responder.">
+                <input type="checkbox" className="accent-amber-600 h-3.5 w-3.5 cursor-pointer" checked={awaitReply} onChange={(e) => setAwaitReply(e.target.checked)} />
+                <Hourglass className="h-3.5 w-3.5" aria-hidden />
+                Aguardar resposta do solicitante
+              </label>
+            )}
+            <form
+              onSubmit={(e) => {
+                p.onSubmitComment(e, { awaitRequester: canAwaitRequester && awaitReply });
+                setAwaitReply(false);
+              }}
+              className="flex items-center gap-2"
+            >
               <input
                 type="file"
                 id="comment-file-input-workspace"
@@ -599,6 +656,17 @@ export default function TicketWorkspace(p: TicketWorkspaceProps) {
           </div>
         </motion.aside>
       </div>
+      {deadlineOpen && (
+        <DeadlineDialog
+          ticketId={ticket.id}
+          currentDueAt={slaView.resolution.dueAt}
+          onCancel={() => setDeadlineOpen(false)}
+          onConfirm={async (dueAtIso, reason) => {
+            await p.onUpdateMeta(ticket.id, { resolutionDueAt: dueAtIso, dueChangeReason: reason } as Partial<Ticket>);
+            setDeadlineOpen(false);
+          }}
+        />
+      )}
       {reopenOpen && (
         <ReopenDialog
           ticketId={ticket.id}

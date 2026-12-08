@@ -34,7 +34,7 @@ export interface SlaEvent {
   id: string;
   /** Número sequencial por chamado (1, 2, 3…): permite detectar eventos perdidos. */
   seq?: number;
-  type: "pause" | "resume" | "priority_change" | "priority_initial" | "resolve" | "reopen";
+  type: "pause" | "resume" | "priority_change" | "priority_initial" | "resolve" | "reopen" | "deadline_change";
   /** Instante UTC (ISO) em que o evento foi registrado pelo servidor. */
   at: string;
   /** Usuário responsável (sessão autenticada) ou "Sistema …". */
@@ -44,13 +44,16 @@ export interface SlaEvent {
   fromStatus?: string;
   toStatus?: string;
   /** resume: o que provocou a retomada. */
-  trigger?: "requester_reply" | "manual_status_change" | "ticket_resolved";
+  trigger?: "requester_reply" | "manual_status_change" | "ticket_resolved" | "tech_reply";
   /** resume: comentário do solicitante que retomou a contagem. */
   commentId?: string;
   /** priority_change / priority_initial */
   fromPriority?: string;
   toPriority?: string;
-  /** priority_change: violações já ocorridas no instante da mudança (não são apagadas). */
+  /** deadline_change: vencimento da resolução antes e depois do ajuste (ISO). O motivo fica em `reason`. */
+  fromDueAt?: string | null;
+  toDueAt?: string;
+  /** priority_change / deadline_change: violações já ocorridas no instante da mudança (não são apagadas). */
   breached?: { firstResponse: boolean; resolution: boolean };
   /** priority_initial: de onde veio a classificação, o que foi sugerido e quando. */
   source?: "triagem_local" | "ia";

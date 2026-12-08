@@ -126,6 +126,10 @@ export const REOPEN_LABEL: Record<string, string> = Object.fromEntries(REOPEN_CA
 /** Tamanho mínimo da justificativa descritiva de uma reabertura. */
 export const REOPEN_MIN_REASON_LENGTH = 10;
 
+/** Alteração manual do vencimento da resolução: justificativa mínima e quão longe o novo prazo pode ir. */
+export const DEADLINE_MIN_REASON_LENGTH = 10;
+export const DEADLINE_MAX_AHEAD_DAYS = 365;
+
 /** Minutos úteis por dia de uma lista de janelas (528 para o calendário padrão). */
 export function dailyBusinessMinutes(windows: readonly TimeWindow[]): number {
   return windows.reduce((sum, [s, e]) => sum + (hhmmToMinutes(e) - hhmmToMinutes(s)), 0);

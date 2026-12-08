@@ -1449,7 +1449,7 @@ export default function App() {
     saveTicketToSupabase(updatedTicket).catch(e => console.warn("Erro ao salvar chamado no Supabase pelo navegador:", e));
   };
 
-  const handleAddComment = async (e: React.FormEvent) => {
+  const handleAddComment = async (e: React.FormEvent, opts?: { awaitRequester?: boolean }) => {
     e.preventDefault();
     if (!selectedTicketId || (!newCommentText.trim() && !commentAttachment)) return;
 
@@ -1486,7 +1486,8 @@ export default function App() {
           authorRole: currentSession.role,
           content: newCommentText.trim() || `[Anexo: ${commentAttachmentName || 'Documento/Imagem'}]`,
           attachmentUrl: commentAttachment || undefined,
-          attachmentName: commentAttachmentName || undefined
+          attachmentName: commentAttachmentName || undefined,
+          awaitRequester: opts?.awaitRequester === true
         })
       });
       // Estado oficial do servidor (ex.: SLA retomado quando o solicitante responde).
