@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
-  ArrowLeft, Bell, BellRing, Building, Calendar, CalendarClock, Camera, Hourglass, Check, CheckCircle, Clock, Eye, FileText, Headphones, Info, Layers,
+  ArrowLeft, Building, Calendar, CalendarClock, Camera, Hourglass, Check, CheckCircle, Clock, Eye, FileText, Headphones, Info, Layers,
   MessageSquare, Paperclip, RefreshCw, Send, Sparkles, Trash2, Upload, User as UserIcon, UserPlus, X, Activity as ActivityIcon, ClipboardList,
 } from "lucide-react";
 import type { ReopenCategory, Ticket, User, UserSession } from "../../types";
@@ -30,8 +30,6 @@ export interface TicketWorkspaceProps {
   onDelete: (id: string) => void;
   confirmingDeleteId: string | null;
   setConfirmingDeleteId: (id: string | null) => void;
-  notificationPermission: NotificationPermission | "unsupported";
-  onToggleNotifications: () => void;
   onPreviewImage: (url: string | null) => void;
   commentText: string;
   setCommentText: (v: string) => void;
@@ -120,7 +118,6 @@ export default function TicketWorkspace(p: TicketWorkspaceProps) {
   const statusTone = STATUS_TONE[ticket.status] ?? "neutral";
   const priorityTone = PRIORITY_TONE[ticket.priority] ?? "neutral";
   const finished = ticket.status === "Resolvido" || ticket.status === "Fechado";
-  const notifOn = p.notificationPermission === "granted";
   const isMine = assignedTechs.includes(currentSession.name);
   const waiting = ticket.status === "Aguardando Solicitante";
   const pauseEvents = (ticket.slaEvents || []).filter((e) => e.type === "pause");
@@ -512,17 +509,6 @@ export default function TicketWorkspace(p: TicketWorkspaceProps) {
               <h3 className="text-sm font-semibold text-primary truncate">Chat do Chamado &amp; Discussão</h3>
               <span className="shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 tabular-nums">{messages.length} msg</span>
             </div>
-            <button
-              type="button"
-              onClick={p.onToggleNotifications}
-              className={`shrink-0 h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium transition-colors duration-150 cursor-pointer ${
-                notifOn ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/15" : "bg-surface text-secondary border-default hover:text-primary hover:bg-surface-2"
-              }`}
-              title="Alertas pop-up do sistema operacional"
-            >
-              {notifOn ? <BellRing className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />}
-              <span className="hidden sm:inline">{notifOn ? "Alertas ativos" : "Ativar pop-up"}</span>
-            </button>
           </div>
 
           <div ref={feedRef} className="flex-1 min-h-[50vh] max-h-[70vh] md:min-h-0 md:max-h-none overflow-y-auto px-4 py-4 space-y-3 bg-surface-2/30" role="log" aria-live="polite" aria-label="Mensagens do chamado">

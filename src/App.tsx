@@ -1560,15 +1560,6 @@ export default function App() {
     }
   };
 
-  const toggleDesktopNotifications = async () => {
-    if (desktopNotificationPermission === "granted") {
-      testDesktopNotification();
-    } else {
-      const res = await requestDesktopNotificationPermission();
-      if (res === "granted") testDesktopNotification();
-    }
-  };
-
   const isAssignedToOther = useMemo(() => {
     return !!(selectedTicket && currentSession && currentSession.role === "tecnico" && selectedTicket.assignedTo && !getAssignedTechs(selectedTicket.assignedTo).includes(currentSession.name));
   }, [selectedTicket, currentSession]);
@@ -1811,8 +1802,6 @@ export default function App() {
               onDelete={handleDeleteTicket}
               confirmingDeleteId={isConfirmingDeleteTicket}
               setConfirmingDeleteId={setIsConfirmingDeleteTicket}
-              notificationPermission={typeof window !== "undefined" && "Notification" in window ? desktopNotificationPermission : "unsupported"}
-              onToggleNotifications={toggleDesktopNotifications}
               onPreviewImage={setPreviewImage}
               commentText={newCommentText}
               setCommentText={setNewCommentText}
