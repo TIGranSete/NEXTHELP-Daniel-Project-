@@ -2,17 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Ticket, Comment, UserSession, UserRole, User, Attachment } from "./types";
 import { getApiUrl, apiFetch } from "./lib/api";
-import { 
-  fetchTicketsFromSupabase, 
-  saveTicketToSupabase, 
-  deleteTicketFromSupabase, 
-  fetchUsersFromSupabase, 
-  saveUserToSupabase, 
-  deleteUserFromSupabase,
-  getBrowserSupabaseClient,
-  getSupabaseCredentials,
-  saveSupabaseCredentials
-} from "./lib/supabaseClient";
+import { clearLegacyBrowserDataSources, readOwnedCache, writeOwnedCache } from "./lib/dataSource";
 import { INITIAL_USERS } from "./data/initialUsers";
 import SlaAnalytics from "./components/SlaAnalytics";
 import LoginScreen from "./components/LoginScreen";
@@ -113,6 +103,9 @@ import {
 } from "lucide-react";
 
 const USER_PROFILES: UserSession[] = [];
+
+// Remove resíduos de versões antigas que liam outra base direto do navegador (ver lib/dataSource.ts).
+clearLegacyBrowserDataSources();
 
 export function getAssignedTechs(assignedToStr: string | null): string[] {
   if (!assignedToStr) return [];
@@ -583,122 +576,67 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
-  // Fetch tickets helper with multi-tier fallback (API Express -> Direct Supabase Browser -> Local Cache)
+  // FONTE ÚNICA: os chamados vêm SÓ do servidor (/api/tickets). O navegador não consulta mais o
+  // Supabase direto: com credenciais diferentes (VITE_*/localStorage) ele lia OUTRA base — a de
+  // agosto — sempre que a API falhava ou respondia 401 (ex.: na tela de login), trocando a lista.
+  // O cache local só serve para a primeira pintura e é do MESMO usuário; numa falha de atualização
+  // a lista atual é mantida, nunca substituída.
   const fetchTickets = async (showQuietly = false) => {
-    if (!showQuietly) {
-      // Hydrate instantly from the local cache on first load so the preloader
-      // isn't blocked on the network round-trip; the fetch below still runs
-      // to refresh with live data once it lands.
-      let hydratedFromCache = false;
-      if (tickets.length === 0) {
-        try {
-          const cached = localStorage.getItem("gran7_tickets_cache");
-          const cachedTickets = cached ? JSON.parse(cached) : null;
-          if (Array.isArray(cachedTickets) && cachedTickets.length > 0) {
-            setTickets(cachedTickets);
-            setLoading(false);
-            hydratedFromCache = true;
-          }
-        } catch (e) {}
+    const owner = currentSession?.email || currentSession?.name || "";
+    if (!showQuietly && tickets.length === 0) {
+      const cached = readOwnedCache<Ticket[]>("tickets", owner);
+      if (cached && cached.length > 0) {
+        setTickets(cached);
+        setLoading(false);
+      } else {
+        setLoading(true);
       }
-      if (!hydratedFromCache) setLoading(true);
     }
     setIsPolling(true);
     let loadedTickets: Ticket[] | null = null;
 
     try {
       const response = await apiFetch("/api/tickets");
-      if (response.ok) {
-        const contentType = response.headers.get("content-type");
-        if (contentType && contentType.includes("application/json")) {
-          loadedTickets = await response.json();
-        }
+      if (response.ok && (response.headers.get("content-type") || "").includes("application/json")) {
+        const data = await response.json();
+        if (Array.isArray(data)) loadedTickets = data;
       }
     } catch (error) {
-      console.warn("API de chamados indisponível via HTTP, buscando via Supabase Direto/Cache local:", error);
+      console.warn("API de chamados indisponível; mantendo a lista atual:", error);
     }
 
-    // Tier 2: Try direct browser Supabase client if server returned HTML or failed
-    if (!loadedTickets || !Array.isArray(loadedTickets)) {
-      const supabaseData = await fetchTicketsFromSupabase();
-      if (supabaseData && Array.isArray(supabaseData) && supabaseData.length > 0) {
-        loadedTickets = supabaseData;
-      }
-    }
-
-    const fromLive = !!(loadedTickets && Array.isArray(loadedTickets));
-
-    // Tier 3: Load from localStorage cache
-    if (!loadedTickets || !Array.isArray(loadedTickets)) {
-      try {
-        const cached = localStorage.getItem("gran7_tickets_cache");
-        if (cached) {
-          loadedTickets = JSON.parse(cached);
-        }
-      } catch (e) {
-        console.warn("Falha ao ler cache local de chamados:", e);
-      }
-    }
-
-    setTicketsError(!(loadedTickets && Array.isArray(loadedTickets)));
-    if (loadedTickets && Array.isArray(loadedTickets)) {
-      if (fromLive) liveTicketsLoadedRef.current = true;
+    if (loadedTickets) {
+      liveTicketsLoadedRef.current = true;
       setTickets(loadedTickets);
       setLastUpdated(new Date());
-      try {
-        localStorage.setItem("gran7_tickets_cache", JSON.stringify(loadedTickets));
-      } catch (e) {}
+      setTicketsError(false);
+      writeOwnedCache("tickets", owner, loadedTickets);
+    } else if (!liveTicketsLoadedRef.current && !readOwnedCache<Ticket[]>("tickets", owner)) {
+      // Nada para mostrar (nem dado vivo, nem cache deste usuário).
+      setTicketsError(true);
     }
 
     setLoading(false);
     setIsPolling(false);
   };
 
-  // Fetch users helper
+  // Colaboradores: mesma regra — só o servidor; numa falha, mantém a lista atual.
   const fetchUsers = async () => {
-    let loadedUsers: User[] | null = null;
-
+    const owner = currentSession?.email || currentSession?.name || "";
     try {
       const response = await apiFetch("/api/users");
-      if (response.ok) {
-        const contentType = response.headers.get("content-type");
-        if (contentType && contentType.includes("application/json")) {
-          loadedUsers = await response.json();
+      if (response.ok && (response.headers.get("content-type") || "").includes("application/json")) {
+        const data = await response.json();
+        if (Array.isArray(data)) {
+          setUsers(data);
+          writeOwnedCache("users", owner, data);
+          return;
         }
       }
     } catch (error) {
-      console.warn("API de colaboradores indisponível via HTTP, buscando via Supabase Direto/Cache local:", error);
+      console.warn("API de colaboradores indisponível; mantendo a lista atual:", error);
     }
-
-    // Tier 2: Try direct browser Supabase client
-    if (!loadedUsers || !Array.isArray(loadedUsers)) {
-      const supabaseUsers = await fetchUsersFromSupabase();
-      if (supabaseUsers && Array.isArray(supabaseUsers) && supabaseUsers.length > 0) {
-        loadedUsers = supabaseUsers;
-      }
-    }
-
-    // Tier 3: Load from localStorage cache
-    if (!loadedUsers || !Array.isArray(loadedUsers)) {
-      try {
-        const cached = localStorage.getItem("gran7_users_cache");
-        if (cached) {
-          loadedUsers = JSON.parse(cached);
-        }
-      } catch (e) {}
-    }
-
-    // Tier 4: Fall back to INITIAL_USERS
-    if (!loadedUsers || !Array.isArray(loadedUsers) || loadedUsers.length === 0) {
-      loadedUsers = INITIAL_USERS;
-    }
-
-    if (loadedUsers && Array.isArray(loadedUsers)) {
-      setUsers(loadedUsers);
-      try {
-        localStorage.setItem("gran7_users_cache", JSON.stringify(loadedUsers));
-      } catch (e) {}
-    }
+    setUsers((prev) => (prev.length > 0 ? prev : readOwnedCache<User[]>("users", owner) ?? prev));
   };
 
   // Fetch database status
@@ -795,8 +733,9 @@ export default function App() {
     }
   }, [currentSession, activeTab, isTechUser]);
 
-  // Poll tickets and users every 15 seconds for real-time fidelity with low egress overhead
+  // Poll tickets and users every 10 seconds — SOMENTE com sessão autenticada.
   useEffect(() => {
+    if (!currentSession?.token) return;
     fetchTickets();
     fetchUsers();
 
@@ -826,7 +765,7 @@ export default function App() {
       sendHeartbeat();
     }, 10000);
     return () => clearInterval(interval);
-  }, [currentSession?.email, currentSession?.name]);
+  }, [currentSession?.email, currentSession?.name, currentSession?.token]);
 
   // Tell the server presence should clear right away instead of waiting for
   // the heartbeat to time out, whenever the tab is actually closing.
@@ -1080,7 +1019,6 @@ export default function App() {
     setIsConfirmingDeleteTicket(null);
     setSelectedTicketId(null);
 
-    deleteTicketFromSupabase(ticketId).catch(e => console.warn("Erro ao excluir no Supabase pelo navegador:", e));
   };
 
   const handleAddFiles = (files: FileList | File[]) => {
@@ -1163,39 +1101,16 @@ export default function App() {
         }
       }
     } catch (error) {
-      console.warn("Erro ao enviar chamado para API, criando localmente com sincronização Supabase:", error);
+      console.warn("Erro ao enviar chamado para a API:", error);
     }
 
-    // Fallback if API returned HTML or failed
+    // Sem confirmação do servidor o chamado NÃO é criado (antes ele era inventado no navegador e
+    // gravado direto numa base Supabase que podia ser outra).
     if (!createdTicket) {
-      const now = new Date();
-      const nextId = String(Date.now()).slice(-4);
-      createdTicket = {
-        id: nextId,
-        title: newTicketForm.title,
-        description: newTicketForm.description,
-        category: "Outros",
-        priority: "Média",
-        status: "Aberto",
-        requesterName: (currentSession.role === "tecnico" && selectedRequesterName) ? selectedRequesterName : currentSession.name,
-        requesterDepartment: (currentSession.role === "tecnico" && selectedRequesterDepartment) ? selectedRequesterDepartment : currentSession.department,
-        assignedTo: null,
-        createdAt: now.toISOString(),
-        updatedAt: now.toISOString(),
-        slaLimit: new Date(now.getTime() + 24 * 3600000).toISOString(),
-        aiCategory: "Aguardando Triagem",
-        aiPriority: "Média",
-        aiReasoning: "Abertura enviada com sucesso.",
-        aiSuggestions: "Aguardando atendimento técnico.",
-        comments: [],
-        screenshot: newTicketForm.screenshot || undefined,
-        projectDeadline: newTicketForm.projectDeadline || undefined,
-        attachments: newTicketForm.attachments
-      };
+      alert("Não foi possível abrir o chamado agora. Verifique a conexão e tente novamente.");
+      setIsSubmittingTicket(false);
+      return;
     }
-
-    // Save directly to Supabase DB from browser
-    saveTicketToSupabase(createdTicket).catch(e => console.warn("Erro ao salvar no Supabase pelo navegador:", e));
 
     setIsNewTicketModalOpen(false);
     setNewTicketForm({ title: "", description: "", screenshot: "", projectDeadline: "", attachments: [] });
@@ -1343,12 +1258,11 @@ export default function App() {
       };
     }
 
-    // Direct browser Supabase save: only needed as a fallback when the API call
-    // itself failed. When the API succeeds, the server already syncs Supabase on
-    // its own — and it never returns the password hash to the client, so re-sending
-    // savedUser here would upsert an empty password and lock the user out.
-    if (!apiSucceeded && savedUser.password) {
-      saveUserToSupabase(savedUser).catch(e => console.warn("Erro ao salvar usuário no Supabase pelo navegador:", e));
+    // Sem confirmação do servidor, nada é salvo (antes gravava direto no Supabase pelo navegador).
+    if (!apiSucceeded) {
+      setUserFormError("Sem conexão com o servidor. O colaborador não foi salvo; tente novamente.");
+      setIsSubmittingUser(false);
+      return;
     }
 
     if (editingUserId) {
@@ -1394,7 +1308,6 @@ export default function App() {
     }
 
     setUsers(prev => prev.filter(u => u.id !== deletedId));
-    deleteUserFromSupabase(deletedId).catch(e => console.warn("Erro ao excluir usuário no Supabase pelo navegador:", e));
 
     if (currentSession?.email === emailDeleted) {
       handleLogout();
@@ -1441,7 +1354,6 @@ export default function App() {
       : { ...targetTicket, ...fields, updatedAt: new Date().toISOString() };
 
     setTickets(prev => prev.map(t => t.id === ticketId ? updatedTicket : t));
-    saveTicketToSupabase(updatedTicket).catch(e => console.warn("Erro ao salvar chamado no Supabase pelo navegador:", e));
   };
 
   const handleAddComment = async (e: React.FormEvent, opts?: { awaitRequester?: boolean }) => {
@@ -1470,7 +1382,6 @@ export default function App() {
     setCommentAttachment(null);
     setCommentAttachmentName("");
 
-    saveTicketToSupabase(updatedTicket).catch(e => console.warn("Erro ao salvar comentário no Supabase pelo navegador:", e));
 
     try {
       const res = await apiFetch(`/api/tickets/${selectedTicketId}/comments`, {
@@ -1490,7 +1401,6 @@ export default function App() {
       if (data?.ticket?.id === targetTicket.id) {
         const official: Ticket = data.ticket;
         setTickets(prev => prev.map(t => t.id === official.id ? official : t));
-        saveTicketToSupabase(official).catch(e => console.warn("Erro ao salvar chamado no Supabase pelo navegador:", e));
       }
     } catch (error) {
       console.warn("Erro ao enviar comentário para API:", error);
