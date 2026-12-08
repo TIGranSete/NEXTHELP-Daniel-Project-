@@ -317,6 +317,11 @@ export default function App() {
   const seenCommentIds = useRef<Set<string>>(new Set());
   const seenTicketStatus = useRef<Map<string, string>>(new Map());
   const hasInitializedTicketsRef = useRef<boolean>(false);
+  // A linha de base do "já visto" só é montada com dados VIVOS (API/Supabase), nunca com o cache
+  // do navegador: o cache pode estar desatualizado e faria tudo o que aconteceu desde então notificar.
+  const liveTicketsLoadedRef = useRef<boolean>(false);
+  // Só notifica o que aconteceu depois que esta tela/sessão começou (proteção extra contra rajadas).
+  const notifySinceRef = useRef<number>(Date.now());
   const audioUnlockedRef = useRef<boolean>(false);
   const audioContextRef = useRef<AudioContext | null>(null);
 
@@ -621,6 +626,8 @@ export default function App() {
       }
     }
 
+    const fromLive = !!(loadedTickets && Array.isArray(loadedTickets));
+
     // Tier 3: Load from localStorage cache
     if (!loadedTickets || !Array.isArray(loadedTickets)) {
       try {
@@ -635,6 +642,7 @@ export default function App() {
 
     setTicketsError(!(loadedTickets && Array.isArray(loadedTickets)));
     if (loadedTickets && Array.isArray(loadedTickets)) {
+      if (fromLive) liveTicketsLoadedRef.current = true;
       setTickets(loadedTickets);
       setLastUpdated(new Date());
       try {
@@ -865,6 +873,8 @@ export default function App() {
   useEffect(() => {
     // If the app is still loading and we have no tickets, wait until initial load completes
     if (loading && tickets.length === 0) return;
+    // Enquanto só há o cache local (ex.: logo após recarregar a página), não notifica nem monta a base.
+    if (!liveTicketsLoadedRef.current) return;
 
     if (!hasInitializedTicketsRef.current) {
       // First load: register all existing ticket IDs so we don't spam notifications on startup
@@ -880,40 +890,24 @@ export default function App() {
     let hasNewNotification = false;
     let shouldPlaySound = false;
     const newlyDetected: AppNotification[] = [];
+    // Margem de 2 min para diferença de relógio entre o servidor e este computador.
+    const isFresh = (iso?: string) => {
+      const ms = iso ? Date.parse(iso) : NaN;
+      return !Number.isFinite(ms) || ms >= notifySinceRef.current - 120_000;
+    };
 
     tickets.forEach((t) => {
-      // 0. Chamado finalizado: o solicitante (colaborador) é avisado quando a TI resolve/fecha o chamado.
-      const prevStatus = seenTicketStatus.current.get(t.id);
+      // REGRAS DE NOTIFICAÇÃO
+      //  - Técnico: (1) chamado novo aberto por outra pessoa; (2) mensagem do SOLICITANTE do chamado.
+      //  - Solicitante: apenas mensagens enviadas por técnicos nos próprios chamados.
+      //  Nada é notificado se aconteceu antes desta sessão de tela (ex.: ao recarregar a página).
       seenTicketStatus.current.set(t.id, t.status);
-      const isDone = (st?: string) => st === "Resolvido" || st === "Fechado";
-      if (
-        prevStatus !== undefined && !isDone(prevStatus) && isDone(t.status) &&
-        currentSession?.role === "colaborador" && t.requesterName === currentSession?.name
-      ) {
-        shouldPlaySound = true;
-        hasNewNotification = true;
-        showDesktopNotification(
-          `✅ Chamado #${t.id} finalizado`,
-          `Seu chamado "${t.title}" foi ${t.status === "Fechado" ? "fechado" : "resolvido"} pela TI.`,
-          t.id
-        );
-        newlyDetected.push({
-          id: `notif-${Date.now()}-${t.id}-done`,
-          ticketId: t.id,
-          title: t.title,
-          requesterName: t.requesterName,
-          timestamp: new Date(),
-          type: "resolved"
-        });
-      }
 
       // 1. Check for new tickets
       if (!seenTicketIds.current.has(t.id)) {
         seenTicketIds.current.add(t.id);
-        
-        // Regra: a TI só é notificada de (1) novo chamado e (2) nova mensagem do solicitante.
-        // Quem abriu o chamado não é notificado da própria ação.
-        if (currentSession?.role === "tecnico" && t.requesterName !== currentSession?.name) {
+
+        if (currentSession?.role === "tecnico" && t.requesterName !== currentSession?.name && isFresh(t.createdAt)) {
           shouldPlaySound = true;
           hasNewNotification = true;
           showDesktopNotification(
@@ -947,11 +941,11 @@ export default function App() {
           if (c.authorRole === "system" || c.authorRole === "ai") {
             return;
           }
+          if (!isFresh(c.timestamp)) return;
 
-          // Técnicos só são notificados por mensagens do solicitante (colaborador).
-          // Colaboradores continuam recebendo respostas da TI nos próprios chamados.
+          // Técnico: só a mensagem do solicitante do chamado. Solicitante: só mensagens de técnicos.
           const isUserRelevant = currentSession?.role === "tecnico"
-            ? c.authorRole === "colaborador"
+            ? c.authorRole === "colaborador" && c.authorName === t.requesterName
             : t.requesterName === currentSession?.name && c.authorRole === "tecnico";
 
           if (isUserRelevant) {
@@ -1018,6 +1012,7 @@ export default function App() {
       setNotifications([]); // Clear current notifications when switching users
       seenTicketIds.current.clear();
       hasInitializedTicketsRef.current = false;
+      notifySinceRef.current = Date.now();
       if (profile.role !== "tecnico") {
         setActiveTab("painel");
       }
@@ -1769,6 +1764,7 @@ export default function App() {
 
   // Chamado só após a autenticação ter sido confirmada pelo servidor (LoginScreen); não refaz o login.
   const handleLoginSuccess = (session: UserSession) => {
+    notifySinceRef.current = Date.now();
     // Sem animação quando precisa trocar a senha (outra tela) ou com movimento reduzido.
     const fx = session.mustChangePassword ? null : resolveAuthFx();
     if (fx) setAuthFx(fx);
