@@ -200,7 +200,10 @@ export default function App() {
     const saved = localStorage.getItem("gran7_session");
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        // Sessão antiga, de antes do login com token: não vale mais — volta para a tela de login.
+        if (parsed && typeof parsed.token === "string" && parsed.token) return parsed;
+        localStorage.removeItem("gran7_session");
       } catch (e) {
         return null;
       }
@@ -596,7 +599,8 @@ export default function App() {
     let loadedTickets: Ticket[] | null = null;
 
     try {
-      const response = await apiFetch("/api/tickets");
+      // Limite de 15 s: um servidor travado não pode prender a tela de carregamento.
+      const response = await apiFetch("/api/tickets", { signal: AbortSignal.timeout(15_000) });
       if (response.ok && (response.headers.get("content-type") || "").includes("application/json")) {
         const data = await response.json();
         if (Array.isArray(data)) loadedTickets = data;
@@ -735,7 +739,11 @@ export default function App() {
 
   // Poll tickets and users every 10 seconds — SOMENTE com sessão autenticada.
   useEffect(() => {
-    if (!currentSession?.token) return;
+    if (!currentSession?.token) {
+      // Sem sessão não há o que buscar: libera a tela de carregamento para mostrar o login.
+      setLoading(false);
+      return;
+    }
     fetchTickets();
     fetchUsers();
 
